@@ -1,0 +1,86 @@
+name: Build
+run-name: Build ${{ github.ref_name }} (${{ github.event_name }})
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@v4
+
+      - name: Show tool versions
+        run: |
+          cmake --version
+          rustc --version --verbose
+          cargo --version
+
+      - name: Restore OBS build dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: windows-obs-deps-${{ hashFiles('buildspec.json') }}
+
+      - name: Restore Rust build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            build_x64/cargo
+          key: windows-cargo-${{ hashFiles('deepfilter/Cargo.toml', 'deepfilter/Cargo.lock') }}
+
+      - name: Configure
+        run: cmake --preset windows-ci-x64
+
+      - name: Build
+        run: cmake --build --preset windows-ci-x64 --config RelWithDebInfo --parallel
+
+      - name: Install
+        run: cmake --install build_x64 --prefix "${{ github.workspace }}/release" --config RelWithDebInfo
+
+      - name: Check package contents
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem -Path release -Recurse -File | ForEach-Object { '{0,12}  {1}' -f $_.Length, $_.FullName }
+          $required = @(
+            'release/easynoise/bin/64bit/easynoise.dll',
+            'release/easynoise/data/locale/en-US.ini',
+            'release/easynoise/data/locale/de-DE.ini'
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path -Path $file -PathType Leaf)) {
+              throw "Missing file in package: $file"
+            }
+          }
+          # Debug symbols are large and not needed to run the plugin.
+          Get-ChildItem -Path release -Recurse -Filter *.pdb | Remove-Item -Force
+
+      - name: Upload plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: easynoise-windows-x64
+          path: release
+          if-no-files-found: error

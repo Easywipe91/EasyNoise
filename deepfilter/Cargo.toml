@@ -1,0 +1,30 @@
+[package]
+name = "easynoise_df"
+version = "1.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Panic-safe C interface around DeepFilterNet for the EasyNoise OBS plugin"
+publish = false
+
+[lib]
+name = "easynoise_df"
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+# DeepFilterNet (DeepFilterNet3 model is embedded via the "default-model" feature).
+# Pinned to a fixed commit so every build uses exactly the same code and model.
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b", default-features = false, features = [
+  "tract",
+  "default-model",
+] }
+# Must stay on the same major/minor version as the one used by deep_filter.
+ndarray = "0.15"
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = "thin"
+# Keep unwinding enabled: the C interface relies on catch_unwind so that a
+# failure inside the model can never take OBS down with it.
+panic = "unwind"

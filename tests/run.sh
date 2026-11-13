@@ -1,0 +1,32 @@
+#!/bin/sh
+# Builds and runs the filter tests against the real OBS headers.
+#
+# Usage: tests/run.sh /path/to/obs-studio   (source tree, version 31.1.1 or newer)
+set -eu
+
+OBS_SRC="${1:?usage: tests/run.sh /path/to/obs-studio}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(dirname "$HERE")"
+OUT="$HERE/build"
+CC="${CC:-cc}"
+
+mkdir -p "$OUT"
+
+# The build system normally generates plugin-support.c from this template.
+sed -e 's/@CMAKE_PROJECT_NAME@/easynoise/' -e 's/@CMAKE_PROJECT_VERSION@/test/' \
+	"$ROOT/src/plugin-support.c.in" > "$OUT/plugin-support.c"
+
+INCLUDES="-I$HERE/include -I$OBS_SRC/libobs -I$ROOT/src"
+WARNINGS="-Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers"
+
+# 1. The plugin entry point must at least compile cleanly.
+$CC -std=gnu17 $WARNINGS $INCLUDES -fsyntax-only "$ROOT/src/plugin-main.c"
+
+# 2. Build the real filter with stand-ins for OBS and the engine, with the
+#    address and undefined behaviour sanitizers switched on.
+$CC -std=gnu17 -g -O1 $WARNINGS $INCLUDES -fsanitize=address,undefined -fno-sanitize-recover=all \
+	"$ROOT/src/easynoise-filter.c" "$OUT/plugin-support.c" \
+	"$HERE/mock_df.c" "$HERE/obs_stubs.c" "$HERE/test_filter.c" \
+	-lm -o "$OUT/test_filter"
+
+"$OUT/test_filter"

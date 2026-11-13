@@ -1,0 +1,32 @@
+# Exclude everything
+/*
+
+# Except for default project files
+!/.github
+!/cmake
+!/data
+!/deepfilter
+!/src
+!/tests
+!.clang-format
+!.gitignore
+!buildspec.json
+!CMakeLists.txt
+!CMakePresets.json
+!LICENSE
+!README.md
+
+# Rust build output
+/deepfilter/target
+
+# Local test build output
+/tests/build
+
+# Exclude lock files
+*.lock.json
+
+# Exclude macOS legacy resource forks
+.DS_Store
+
+# Exclude CMake build number cache
+/cmake/.CMakeBuildNumber
