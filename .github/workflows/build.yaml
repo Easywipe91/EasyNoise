@@ -53,13 +53,58 @@ jobs:
           key: windows-cargo-${{ hashFiles('deepfilter/Cargo.toml', 'deepfilter/Cargo.lock') }}
 
       - name: Configure
-        run: cmake --preset windows-ci-x64
+        run: cmake --preset windows-ci-x64 -DENABLE_TESTS=ON
 
       - name: Build
         run: cmake --build --preset windows-ci-x64 --config RelWithDebInfo --parallel
 
       - name: Install
         run: cmake --install build_x64 --prefix "${{ github.workspace }}/release" --config RelWithDebInfo
+
+      # Runs the real DeepFilterNet model: noise suppression, settings,
+      # delay and speed.
+      - name: Test engine
+        run: |
+          & build_x64/RelWithDebInfo/easynoise-engine-test.exe
+          if ($LASTEXITCODE -ne 0) { throw "Engine test failed with exit code $LASTEXITCODE" }
+
+      # Loads the packaged plugin into a real (audio only) libobs instance,
+      # exactly like OBS does, and pushes audio through the filter.
+      - name: Test plugin in OBS
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $obsDlls = @(Get-ChildItem -Path .deps -Recurse -Filter obs.dll -File)
+          $obsDlls | ForEach-Object { Write-Host "found $($_.FullName)" }
+          $obs = $obsDlls | Where-Object { $_.FullName -match '\\Release\\' } | Select-Object -First 1
+          if (-not $obs) { $obs = $obsDlls | Where-Object { $_.FullName -notmatch '\\Debug\\' } | Select-Object -First 1 }
+          if (-not $obs) { throw 'obs.dll was not found in .deps' }
+          Write-Host "using $($obs.FullName)"
+
+          $searchPaths = @($obs.DirectoryName)
+          $pthreads = Get-ChildItem -Path .deps -Recurse -Filter w32-pthreads.dll -File |
+            Where-Object { $_.FullName -match '\\Release\\' } | Select-Object -First 1
+          if ($pthreads) { $searchPaths += $pthreads.DirectoryName }
+          Get-ChildItem -Path .deps -Directory -Filter 'obs-deps-*' |
+            Where-Object { $_.Name -notmatch 'qt6' } |
+            ForEach-Object { $searchPaths += (Join-Path $_.FullName 'bin') }
+          $searchPaths | ForEach-Object { Write-Host "DLL search path: $_" }
+          $env:PATH = ($searchPaths -join ';') + ';' + $env:PATH
+
+          $plugin = (Resolve-Path 'release/easynoise/bin/64bit/easynoise.dll').Path
+          $data = (Resolve-Path 'release/easynoise/data').Path
+
+          $runs = @(
+            @('48000', 'en-US'),
+            @('44100', 'en-US'),
+            @('48000', 'de-DE')
+          )
+          foreach ($run in $runs) {
+            & build_x64/RelWithDebInfo/easynoise-obs-test.exe $plugin $data $run[0] $run[1]
+            if ($LASTEXITCODE -ne 0) {
+              throw "OBS test failed (sample rate $($run[0]), locale $($run[1])), exit code $LASTEXITCODE"
+            }
+          }
 
       - name: Check package contents
         run: |

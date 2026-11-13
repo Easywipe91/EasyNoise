@@ -50,22 +50,42 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE "${_df_library}")
 
 if(WIN32)
   # System libraries required by the Rust standard library and its dependencies.
-  target_link_libraries(
-    ${CMAKE_PROJECT_NAME}
-    PRIVATE
-      ws2_32
-      userenv
-      bcrypt
-      ntdll
-      advapi32
-      dbghelp
-      synchronization
-      ole32
-      oleaut32
-      shell32
+  set(
+    _df_system_libraries
+    ws2_32
+    userenv
+    bcrypt
+    ntdll
+    advapi32
+    dbghelp
+    synchronization
+    ole32
+    oleaut32
+    shell32
   )
 elseif(UNIX AND NOT APPLE)
-  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE pthread dl m)
+  set(_df_system_libraries pthread dl m)
+else()
+  set(_df_system_libraries "")
 endif()
 
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ${_df_system_libraries})
+
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+
+# ------------------------------------------------------------------------------
+# Test programs (used by the GitHub Actions workflow)
+# ------------------------------------------------------------------------------
+option(ENABLE_TESTS "Build the engine and OBS integration test programs" OFF)
+
+if(ENABLE_TESTS)
+  # Runs the real DeepFilterNet engine through its C interface.
+  add_executable(easynoise-engine-test tests/engine_test.c)
+  add_dependencies(easynoise-engine-test easynoise-df)
+  target_link_libraries(easynoise-engine-test PRIVATE "${_df_library}" ${_df_system_libraries})
+
+  # Loads the built plugin into a real (audio only) libobs instance.
+  add_executable(easynoise-obs-test tests/obs_host_test.c)
+  target_link_libraries(easynoise-obs-test PRIVATE OBS::libobs)
+  add_dependencies(easynoise-obs-test ${CMAKE_PROJECT_NAME})
+endif()
