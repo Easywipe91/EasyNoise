@@ -17,8 +17,10 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
 #define COBJMACROS
-#include <windows.h>
+/* The interface and class ids of the audio APIs are defined in this file, so
+ * initguid.h has to come before every other Windows header. */
 #include <initguid.h>
+#include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <avrt.h>
