@@ -176,7 +176,21 @@ jobs:
           $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
           $graphics.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
           New-Item -ItemType Directory -Force -Path screenshot | Out-Null
-          $bitmap.Save((Join-Path (Get-Location) 'screenshot/app-window.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+          # Only the window, saved as a picture and also printed (base64) so it
+          # can be read from the log.
+          $width = $rect.Right - $rect.Left
+          $height = $rect.Bottom - $rect.Top
+          $crop = New-Object System.Drawing.Bitmap $width, $height
+          $cropGraphics = [System.Drawing.Graphics]::FromImage($crop)
+          $cropGraphics.DrawImage($bitmap, 0, 0, (New-Object System.Drawing.Rectangle $rect.Left, $rect.Top, $width, $height), [System.Drawing.GraphicsUnit]::Pixel)
+          $file = Join-Path (Get-Location) 'screenshot/app-window.png'
+          $crop.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
+          $base64 = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($file))
+          for ($i = 0; $i -lt $base64.Length; $i += 3000) {
+            Write-Host ('SHOT:' + $base64.Substring($i, [Math]::Min(3000, $base64.Length - $i)))
+          }
+          Write-Host 'SHOT:END'
+          $cropGraphics.Dispose(); $crop.Dispose()
           $graphics.Dispose(); $bitmap.Dispose()
           Stop-Process -Id $process.Id -Force
           $log = Join-Path $env:APPDATA 'EasyNoise/easynoise.log'
