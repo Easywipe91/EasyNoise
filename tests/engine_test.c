@@ -3,6 +3,12 @@
  * it starts, reports sane parameters, suppresses noise, honours the
  * attenuation limit, has the delay it reports and is faster than real time.
  *
+ * Usage: easynoise-engine-test [noisy.wav clean.wav]
+ *
+ * With the two optional recordings (the same speech with and without noise,
+ * 48 kHz mono 16 bit, as shipped in the DeepFilterNet repository under
+ * assets/) it also checks that speech survives while the noise is removed.
+ *
  * Built and executed by the GitHub Actions workflow. */
 
 #include <math.h>
@@ -91,7 +97,154 @@ static double run_noise(en_df_t *st, size_t hop, size_t frames, float *keep_in, 
 	return 10.0 * log10(e_in / e_out);
 }
 
-int main(void)
+/* Reads a 16 bit PCM mono WAV file. Returns NULL if it is not one. */
+static float *read_wav(const char *path, size_t *frames, unsigned int *rate)
+{
+	FILE *file = fopen(path, "rb");
+	unsigned char header[12];
+	unsigned char chunk[8];
+	unsigned char fmt[16];
+	int have_fmt = 0;
+	float *samples = NULL;
+
+	*frames = 0;
+	*rate = 0;
+	if (!file)
+		return NULL;
+
+	if (fread(header, 1, 12, file) != 12 || memcmp(header, "RIFF", 4) != 0 || memcmp(header + 8, "WAVE", 4) != 0) {
+		fclose(file);
+		return NULL;
+	}
+
+	while (fread(chunk, 1, 8, file) == 8) {
+		const unsigned long size = (unsigned long)chunk[4] | ((unsigned long)chunk[5] << 8) |
+					   ((unsigned long)chunk[6] << 16) | ((unsigned long)chunk[7] << 24);
+
+		if (memcmp(chunk, "fmt ", 4) == 0 && size >= 16) {
+			if (fread(fmt, 1, 16, file) != 16)
+				break;
+			const unsigned int format = fmt[0] | (fmt[1] << 8);
+			const unsigned int channels = fmt[2] | (fmt[3] << 8);
+			const unsigned int bits = fmt[14] | (fmt[15] << 8);
+			*rate = (unsigned int)fmt[4] | ((unsigned int)fmt[5] << 8) | ((unsigned int)fmt[6] << 16) |
+				((unsigned int)fmt[7] << 24);
+			if (format != 1 || channels != 1 || bits != 16)
+				break;
+			have_fmt = 1;
+			if (fseek(file, (long)(size - 16 + (size & 1)), SEEK_CUR) != 0)
+				break;
+		} else if (memcmp(chunk, "data", 4) == 0 && have_fmt) {
+			const size_t count = size / 2;
+			unsigned char *raw = malloc(size ? size : 1);
+			if (fread(raw, 1, size, file) == size) {
+				samples = malloc((count ? count : 1) * sizeof(float));
+				for (size_t i = 0; i < count; i++) {
+					const int value = (int)(short)((unsigned)raw[2 * i] | ((unsigned)raw[2 * i + 1] << 8));
+					samples[i] = (float)value / 32768.0f;
+				}
+				*frames = count;
+			}
+			free(raw);
+			break;
+		} else {
+			if (fseek(file, (long)(size + (size & 1)), SEEK_CUR) != 0)
+				break;
+		}
+	}
+
+	fclose(file);
+	return samples;
+}
+
+/* Scale-invariant signal-to-distortion ratio of "estimate" against "target" in dB. */
+static double si_sdr(const float *estimate, const float *target, size_t n)
+{
+	double dot = 0.0;
+	double target_energy = 0.0;
+	double signal = 0.0;
+	double residual = 0.0;
+
+	for (size_t i = 0; i < n; i++) {
+		dot += (double)estimate[i] * (double)target[i];
+		target_energy += (double)target[i] * (double)target[i];
+	}
+	if (target_energy <= 0.0)
+		return -200.0;
+
+	const double alpha = dot / target_energy;
+	for (size_t i = 0; i < n; i++) {
+		const double projected = alpha * (double)target[i];
+		const double error = (double)estimate[i] - projected;
+		signal += projected * projected;
+		residual += error * error;
+	}
+	if (residual <= 0.0)
+		return 200.0;
+	if (signal <= 0.0)
+		return -200.0;
+	return 10.0 * log10(signal / residual);
+}
+
+/* Real speech with real noise: the result must be much closer to the clean
+ * recording than the noisy input is, i.e. speech is kept and noise removed. */
+static void speech_test(const char *noisy_path, const char *clean_path)
+{
+	size_t noisy_frames = 0;
+	size_t clean_frames = 0;
+	unsigned int noisy_rate = 0;
+	unsigned int clean_rate = 0;
+	float *noisy = read_wav(noisy_path, &noisy_frames, &noisy_rate);
+	float *clean = read_wav(clean_path, &clean_frames, &clean_rate);
+
+	CHECK(noisy != NULL, "could not read %s", noisy_path);
+	CHECK(clean != NULL, "could not read %s", clean_path);
+	if (!noisy || !clean) {
+		free(noisy);
+		free(clean);
+		return;
+	}
+	CHECK(noisy_rate == 48000 && clean_rate == 48000, "recordings are not 48 kHz");
+	CHECK(noisy_frames == clean_frames && noisy_frames > 48000 * 4, "recordings do not match (%d / %d frames)",
+	      (int)noisy_frames, (int)clean_frames);
+
+	en_df_t *st = en_df_create();
+	CHECK(st != NULL, "could not create a second engine");
+	if (st && noisy_frames == clean_frames && noisy_frames > 48000 * 4) {
+		const size_t hop = en_df_hop_size(st);
+		const size_t delay = en_df_delay_samples(st);
+		const size_t frames = noisy_frames / hop;
+		const size_t total = frames * hop;
+		float *enhanced = calloc(total, sizeof(float));
+		int ok = 1;
+
+		for (size_t f = 0; f < frames && ok; f++)
+			ok = en_df_process(st, noisy + f * hop, enhanced + f * hop) == 0;
+		CHECK(ok, "processing the recording failed");
+
+		/* Skip the first second, line the output up with the input. */
+		const size_t start = 48000;
+		const size_t n = total - delay - start;
+		const double before = si_sdr(noisy + start, clean + start, n);
+		const double after = si_sdr(enhanced + start + delay, clean + start, n);
+		const double kept = energy(enhanced + start + delay, n) / energy(clean + start, n);
+
+		printf("engine: speech recording, quality before %.1f dB, after %.1f dB (SI-SDR), "
+		       "output level %.0f %% of clean speech\n",
+		       before, after, 100.0 * sqrt(kept));
+		CHECK(after >= before + 5.0, "speech quality only improved from %.1f dB to %.1f dB", before, after);
+		CHECK(after >= 8.0, "speech quality after filtering is only %.1f dB", after);
+		CHECK(kept > 0.25 && kept < 2.0, "speech level changed too much (energy ratio %.2f)", kept);
+
+		free(enhanced);
+	}
+
+	en_df_free(st);
+	free(noisy);
+	free(clean);
+}
+
+int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
 
@@ -204,6 +357,12 @@ int main(void)
 	free(out2);
 	en_df_free(copy);
 	en_df_free(st);
+
+	/* 6. Real speech, if recordings were supplied. */
+	if (argc >= 3)
+		speech_test(argv[1], argv[2]);
+	else
+		printf("engine: no recordings given, speech test skipped\n");
 
 	printf("engine test: %d failure(s)\n", failures);
 	return failures ? 1 : 0;

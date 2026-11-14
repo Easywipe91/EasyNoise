@@ -62,10 +62,19 @@ jobs:
         run: cmake --install build_x64 --prefix "${{ github.workspace }}/release" --config RelWithDebInfo
 
       # Runs the real DeepFilterNet model: noise suppression, settings,
-      # delay and speed.
+      # delay, speed and - with the speech recordings that ship with the
+      # DeepFilterNet sources - that speech is kept while noise is removed.
       - name: Test engine
         run: |
-          & build_x64/RelWithDebInfo/easynoise-engine-test.exe
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+          $noisy = Get-ChildItem -Path (Join-Path $cargoHome 'git/checkouts') -Recurse -Filter noisy_snr0.wav -File |
+            Select-Object -First 1
+          if (-not $noisy) { throw 'Speech recordings not found in the DeepFilterNet sources' }
+          $clean = Join-Path $noisy.DirectoryName 'clean_freesound_33711.wav'
+          if (-not (Test-Path -Path $clean -PathType Leaf)) { throw "Missing recording: $clean" }
+
+          & build_x64/RelWithDebInfo/easynoise-engine-test.exe $noisy.FullName $clean
           if ($LASTEXITCODE -ne 0) { throw "Engine test failed with exit code $LASTEXITCODE" }
 
       # Loads the packaged plugin into a real (audio only) libobs instance,

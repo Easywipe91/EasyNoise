@@ -87,10 +87,21 @@ cmake --install build_x64 --prefix release --config RelWithDebInfo
 
 ### Tests
 
-Die Tests bauen den echten Filter gegen die OBS-Header und ersetzen
-DeepFilterNet durch eine reine Verzögerung. So lässt sich exakt prüfen, dass
-kein Sample verloren geht, doppelt vorkommt oder an der falschen Stelle landet
-und dass Paketgrößen und Zeitstempel stimmen.
+Bei jedem Build auf GitHub laufen zwei Testprogramme unter Windows mit:
+
+- `easynoise-engine-test` prüft das echte DeepFilterNet-Modell: Rauschen wird
+  entfernt, Sprache bleibt erhalten (gemessen an einer Sprachaufnahme mit und
+  ohne Störgeräusch), die Einstellungen wirken, die Verzögerung stimmt und die
+  Verarbeitung ist schneller als Echtzeit.
+- `easynoise-obs-test` startet libobs ohne Fenster, lädt das fertig gepackte
+  Plugin so wie OBS es tut, hängt den Filter an eine Quelle und schickt Ton
+  hindurch, bei 48 kHz und 44,1 kHz, auf Deutsch und Englisch.
+
+Zusätzlich gibt es einen Test der Pufferlogik, der ohne Windows auskommt. Er
+baut den echten Filter gegen die OBS-Header und ersetzt DeepFilterNet durch
+eine reine Verzögerung. So lässt sich exakt prüfen, dass kein Sample verloren
+geht, doppelt vorkommt oder an der falschen Stelle landet und dass Paketgrößen
+und Zeitstempel stimmen.
 
 ```
 tests/run.sh /pfad/zu/obs-studio
