@@ -188,8 +188,7 @@ static double si_sdr(const float *estimate, const float *target, size_t n)
 
 /* Real speech with real noise: the result must be much closer to the clean
  * recording than the noisy input is, i.e. speech is kept and noise removed. */
-static void speech_test(const char *noisy_path, const char *clean_path, const char *label, const float *thresholds,
-			int enforce)
+static void speech_test(const char *noisy_path, const char *clean_path)
 {
 	size_t noisy_frames = 0;
 	size_t clean_frames = 0;
@@ -211,9 +210,6 @@ static void speech_test(const char *noisy_path, const char *clean_path, const ch
 
 	en_df_t *st = en_df_create();
 	CHECK(st != NULL, "could not create a second engine");
-	if (thresholds)
-		en_df_set_thresholds(st, thresholds[0], thresholds[1], thresholds[2]);
-	printf("engine: --- speech recording, %s ---\n", label);
 	if (st && noisy_frames == clean_frames && noisy_frames > 48000 * 4) {
 		const size_t hop = en_df_hop_size(st);
 		const size_t delay = en_df_delay_samples(st);
@@ -231,71 +227,62 @@ static void speech_test(const char *noisy_path, const char *clean_path, const ch
 		const size_t n = total - delay - start;
 		const double before = si_sdr(noisy + start, clean + start, n);
 		const double after = si_sdr(enhanced + start + delay, clean + start, n);
-		const double kept = energy(enhanced + start + delay, n) / energy(clean + start, n);
 
-		/* Diagnostics: where does the output line up best, how close is it
-		 * to the unprocessed input, and what happens in pauses and in speech. */
-		{
-			const size_t seg = 48000 * 3;
-			long best_lag = 0;
-			double best = -1e30;
-			for (long lag = (long)delay - 960; lag <= (long)delay + 960; lag++) {
-				const double v = si_sdr(enhanced + start + lag, clean + start, seg);
-				if (v > best) {
-					best = v;
-					best_lag = lag;
-				}
+		/* Where does the output line up best with the clean recording? */
+		long best_lag = 0;
+		double best = -1e30;
+		for (long lag = (long)delay - 960; lag <= (long)delay + 960; lag++) {
+			const double v = si_sdr(enhanced + start + lag, clean + start, 48000 * 3);
+			if (v > best) {
+				best = v;
+				best_lag = lag;
 			}
-			printf("engine: best alignment with clean speech at %ld samples (%.1f dB), expected %d\n",
-			       best_lag, best, (int)delay);
-			printf("engine: similarity of output to unprocessed input %.1f dB\n",
-			       si_sdr(enhanced + start + delay, noisy + start, n));
+		}
 
-			double pause_in = 0.0, pause_out = 0.0, speech_in = 0.0, speech_out = 0.0;
-			size_t pauses = 0, speeches = 0;
-			for (size_t f = start / hop; (f + 1) * hop + delay <= total; f++) {
-				const double ce = energy(clean + f * hop, hop);
-				const double ne = energy(noisy + f * hop, hop);
-				const double ee = energy(enhanced + f * hop + delay, hop);
-				if (ce < 1e-7) {
-					pause_in += ne;
-					pause_out += ee;
-					pauses++;
-				} else if (ce > 1e-3) {
-					speech_in += ne;
-					speech_out += ee;
-					speeches++;
-				}
+		/* Level change in pauses (clean recording silent) and during speech. */
+		double pause_in = 0.0, pause_out = 0.0, speech_in = 0.0, speech_out = 0.0;
+		size_t pauses = 0, speeches = 0;
+		for (size_t f = start / hop; (f + 1) * hop + delay <= total; f++) {
+			const double ce = energy(clean + f * hop, hop);
+			const double ne = energy(noisy + f * hop, hop);
+			const double ee = energy(enhanced + f * hop + delay, hop);
+			if (ce < 1e-7) {
+				pause_in += ne;
+				pause_out += ee;
+				pauses++;
+			} else if (ce > 1e-3) {
+				speech_in += ne;
+				speech_out += ee;
+				speeches++;
 			}
-			printf("engine: %d pause frames reduced by %.1f dB, %d speech frames changed by %.1f dB\n",
-			       (int)pauses, 10.0 * log10((pause_in + 1e-30) / (pause_out + 1e-30)), (int)speeches,
-			       -10.0 * log10((speech_in + 1e-30) / (speech_out + 1e-30)));
+		}
+		const double pause_reduction = 10.0 * log10((pause_in + 1e-30) / (pause_out + 1e-30));
+		const double speech_change = 10.0 * log10((speech_out + 1e-30) / (speech_in + 1e-30));
+
+		/* Quality second by second: no part of the recording may get worse. */
+		double worst_second = 1e30;
+		for (size_t sec = 1; (sec + 1) * 48000 + delay <= total; sec++) {
+			const double sec_before = si_sdr(noisy + sec * 48000, clean + sec * 48000, 48000);
+			const double sec_after = si_sdr(enhanced + sec * 48000 + delay, clean + sec * 48000, 48000);
+			printf("engine:   second %2d: quality before %5.1f dB, after %5.1f dB\n", (int)sec, sec_before,
+			       sec_after);
+			if (sec_after - sec_before < worst_second)
+				worst_second = sec_after - sec_before;
 		}
 
-		for (size_t sec = 0; (sec + 1) * 48000 + delay <= total; sec++) {
-			printf("engine:   second %2d: before %5.1f dB, after %5.1f dB, level %5.1f dB\n", (int)sec,
-			       si_sdr(noisy + sec * 48000, clean + sec * 48000, 48000),
-			       si_sdr(enhanced + sec * 48000 + delay, clean + sec * 48000, 48000),
-			       10.0 * log10(energy(enhanced + sec * 48000 + delay, 48000) /
-					    (energy(noisy + sec * 48000, 48000) + 1e-30) +
-					    1e-30));
-		}
+		printf("engine: speech recording, quality before %.1f dB, after %.1f dB (SI-SDR)\n", before, after);
+		printf("engine: noise in %d pause frames reduced by %.1f dB, level of %d speech frames changed by %.1f dB\n",
+		       (int)pauses, pause_reduction, (int)speeches, speech_change);
+		printf("engine: output lines up with the clean recording at %ld samples (expected %d)\n", best_lag,
+		       (int)delay);
 
-		if (!enforce) {
-			printf("engine: quality before %.1f dB, after %.1f dB (SI-SDR), not enforced\n", before, after);
-			free(enhanced);
-			en_df_free(st);
-			free(noisy);
-			free(clean);
-			return;
-		}
-
-		printf("engine: speech recording, quality before %.1f dB, after %.1f dB (SI-SDR), "
-		       "output level %.0f %% of clean speech\n",
-		       before, after, 100.0 * sqrt(kept));
-		CHECK(after >= before + 5.0, "speech quality only improved from %.1f dB to %.1f dB", before, after);
-		CHECK(after >= 8.0, "speech quality after filtering is only %.1f dB", after);
-		CHECK(kept > 0.25 && kept < 2.0, "speech level changed too much (energy ratio %.2f)", kept);
+		CHECK(after >= before + 8.0, "speech quality only improved from %.1f dB to %.1f dB", before, after);
+		CHECK(after >= 15.0, "speech quality after filtering is only %.1f dB", after);
+		CHECK(worst_second >= 3.0, "one second of the recording only changed by %.1f dB", worst_second);
+		CHECK(pauses > 50 && pause_reduction >= 15.0, "noise in pauses only reduced by %.1f dB", pause_reduction);
+		CHECK(speeches > 50 && speech_change > -3.0 && speech_change < 1.0,
+		      "speech level changed by %.1f dB", speech_change);
+		CHECK(best_lag == (long)delay, "output lines up at %ld samples instead of %d", best_lag, (int)delay);
 
 		free(enhanced);
 	}
@@ -420,11 +407,8 @@ int main(int argc, char **argv)
 	en_df_free(st);
 
 	/* 6. Real speech, if recordings were supplied. */
-	if (argc >= 3) {
-		const float cli_thresholds[3] = {-15.0f, 35.0f, 35.0f};
-		speech_test(argv[1], argv[2], "thresholds -15/35/35", cli_thresholds, 0);
-		speech_test(argv[1], argv[2], "default thresholds", NULL, 1);
-	}
+	if (argc >= 3)
+		speech_test(argv[1], argv[2]);
 	else
 		printf("engine: no recordings given, speech test skipped\n");
 

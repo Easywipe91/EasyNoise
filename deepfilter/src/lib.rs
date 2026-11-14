@@ -22,9 +22,24 @@ pub struct EnDf {
     model: DfTract,
 }
 
+// Local SNR thresholds (dB) that control which parts of the model run for a
+// frame. These values make every stage run on every frame.
+//
+// The library default (-10 / 30 / 20) skips stages when a frame looks clean.
+// The skipped stages are recurrent, so their state goes stale, and the frames
+// that follow get damaged: on real speech the voice was audibly attenuated a
+// few seconds in. The engine test in tests/engine_test.c guards against this.
+const MIN_DB_THRESH: f32 = -15.0;
+const MAX_DB_ERB_THRESH: f32 = 35.0;
+const MAX_DB_DF_THRESH: f32 = 35.0;
+
 fn new_model() -> Option<DfTract> {
     let params = DfParams::default();
-    let runtime = RuntimeParams::default_with_ch(1);
+    let runtime = RuntimeParams::default_with_ch(1).with_thresholds(
+        MIN_DB_THRESH,
+        MAX_DB_ERB_THRESH,
+        MAX_DB_DF_THRESH,
+    );
     DfTract::new(params, &runtime).ok()
 }
 
@@ -120,30 +135,6 @@ pub unsafe extern "C" fn en_df_set_post_filter(st: *mut EnDf, beta: f32) {
     }
     let state = &mut *st;
     let _ = catch_unwind(AssertUnwindSafe(|| state.model.set_pf_beta(beta)));
-}
-
-/// Sets the local SNR thresholds (in dB) that decide how much of the model
-/// runs for a frame: below `min_db` the frame is treated as pure noise, above
-/// `max_erb_db` it is treated as clean and left alone, above `max_df_db` only
-/// the first stage runs.
-///
-/// # Safety
-/// `st` must be NULL or a valid instance pointer that is not used by another
-/// thread at the same time.
-#[no_mangle]
-pub unsafe extern "C" fn en_df_set_thresholds(
-    st: *mut EnDf,
-    min_db: f32,
-    max_erb_db: f32,
-    max_df_db: f32,
-) {
-    if st.is_null() || !min_db.is_finite() || !max_erb_db.is_finite() || !max_df_db.is_finite() {
-        return;
-    }
-    let model = &mut (*st).model;
-    model.min_db_thresh = min_db;
-    model.max_db_erb_thresh = max_erb_db;
-    model.max_db_df_thresh = max_df_db;
 }
 
 /// Processes exactly one frame of `en_df_hop_size()` samples.
