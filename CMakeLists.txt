@@ -79,6 +79,74 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ${_df_system_libraries})
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
 # ------------------------------------------------------------------------------
+# EasyNoise.exe: the standalone Windows program (tray app) that cleans up a
+# microphone for any other program. It has its own copy of the engine built
+# with the static C runtime, so the exe runs on a PC without any redistributable
+# packages installed.
+# ------------------------------------------------------------------------------
+if(WIN32)
+  set(_df_static_target_dir "${CMAKE_CURRENT_BINARY_DIR}/cargo-static")
+  set(_df_static_library "${_df_static_target_dir}/release/easynoise_df.lib")
+
+  add_custom_command(
+    OUTPUT "${_df_static_library}"
+    COMMAND
+      "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${_df_static_target_dir}" "RUSTFLAGS=-C target-feature=+crt-static"
+      "${CARGO_EXECUTABLE}" build --release --manifest-path "${_df_source_dir}/Cargo.toml"
+    DEPENDS "${_df_source_dir}/Cargo.toml" "${_df_source_dir}/src/lib.rs"
+    COMMENT "Building DeepFilterNet engine for the app (cargo, release, static runtime)"
+    VERBATIM
+  )
+  add_custom_target(easynoise-df-static DEPENDS "${_df_static_library}")
+
+  add_executable(
+    easynoise-app
+    WIN32
+    app/main_win.c
+    app/audio_win.c
+    app/audio_win.h
+    app/en_core.c
+    app/en_core.h
+    app/log.c
+    app/log.h
+    app/selftest.c
+    app/selftest.h
+    src/easynoise-eq.c
+    src/easynoise-eq.h
+    src/easynoise-df.h
+    app/easynoise.rc
+    app/easynoise.manifest
+  )
+  add_dependencies(easynoise-app easynoise-df-static)
+
+  target_link_libraries(
+    easynoise-app
+    PRIVATE
+      "${_df_static_library}"
+      ${_df_system_libraries}
+      user32
+      gdi32
+      comctl32
+      shell32
+      advapi32
+      ole32
+      oleaut32
+      avrt
+      uuid
+  )
+
+  set_target_properties(
+    easynoise-app
+    PROPERTIES
+      OUTPUT_NAME EasyNoise
+      MSVC_RUNTIME_LIBRARY "MultiThreaded"
+      C_STANDARD 17
+      COMPILE_WARNING_AS_ERROR OFF
+  )
+endif()
+
+
+# ------------------------------------------------------------------------------
 # Test programs (used by the GitHub Actions workflow)
 # ------------------------------------------------------------------------------
 option(ENABLE_TESTS "Build the engine and OBS integration test programs" OFF)

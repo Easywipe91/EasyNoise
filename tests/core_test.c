@@ -1,0 +1,429 @@
+/* Tests for the standalone app's audio pipeline (app/en_core.c), with the
+ * delay-line stand-in instead of the real model, so every sample can be
+ * checked exactly. */
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../app/en_core.h"
+#include "mock.h"
+
+static int checks = 0;
+static int failures = 0;
+
+#define CHECK(cond, ...)                                                       \
+	do {                                                                   \
+		checks++;                                                      \
+		if (!(cond)) {                                                 \
+			failures++;                                            \
+			printf("FAIL %s:%d: %s -- ", __FILE__, __LINE__, #cond); \
+			printf(__VA_ARGS__);                                   \
+			printf("\n");                                          \
+		}                                                              \
+	} while (0)
+
+#define PI 3.14159265358979323846
+
+static float tone(size_t n, double freq)
+{
+	return (float)(0.5 * sin(2.0 * PI * freq * (double)n / 48000.0));
+}
+
+/* Pushes and pulls in lockstep (same clock) in odd chunk sizes. Returns the
+ * output in out (capacity total) and the number of real samples. */
+static void run_lockstep(en_core_t *core, float *input, float *output, size_t total)
+{
+	/* Pulls "total" samples; the input array must hold total + 3000. */
+	size_t pushed = 0, pulled = 0;
+	const size_t push_total = total + 3000;
+	size_t in_chunk[] = {441, 1, 479, 480, 960, 100, 7};
+	size_t out_chunk[] = {480, 480, 240, 720, 480};
+	size_t i = 0, o = 0;
+	while (pulled < total) {
+		/* Output first needs input, so push a bit ahead. */
+		while (pushed < pulled + 2000 && pushed < push_total) {
+			size_t n = in_chunk[i++ % 7];
+			if (n > push_total - pushed)
+				n = push_total - pushed;
+			en_core_push(core, input + pushed, n);
+			pushed += n;
+		}
+		size_t n = out_chunk[o++ % 5];
+		if (n > total - pulled)
+			n = total - pulled;
+		en_core_pull(core, output + pulled, n);
+		pulled += n;
+	}
+}
+
+static void test_basic(void)
+{
+	en_core_t *core = en_core_create();
+	CHECK(core != NULL, "create");
+	CHECK(en_core_sample_rate(core) == MOCK_RATE, "rate");
+	CHECK(mock_df_live_instances == 1, "one engine instance");
+
+	const size_t total = 48000 * 3;
+	float *in = malloc((total + 3000) * sizeof(float));
+	float *out = calloc(total, sizeof(float));
+	for (size_t n = 0; n < total + 3000; n++)
+		in[n] = tone(n + 1, 440.0 + (double)(n / 4800));
+
+	run_lockstep(core, in, out, total);
+
+	/* Where the first input sample shows up. */
+	size_t first = 0;
+	while (first < total && out[first] == 0.0f)
+		first++;
+	CHECK(first < total, "audio arrives");
+
+	/* From there on every output sample is exactly the input, in order,
+	 * without gaps or repeats (equal clocks => no speed correction). */
+	int bad = 0;
+	for (size_t n = 0; first + n < total; n++) {
+		if (out[first + n] != in[n])
+			bad++;
+	}
+	CHECK(bad == 0, "%d samples differ", bad);
+
+	/* The engine's delay plus a little buffering. */
+	CHECK(first >= MOCK_DELAY && first <= MOCK_DELAY + 3 * MOCK_HOP, "latency %zu samples", first);
+
+	struct en_core_stats st;
+	en_core_get_stats(core, &st);
+	CHECK(st.underruns == 0, "no underruns (%llu)", (unsigned long long)st.underruns);
+	CHECK(st.overruns == 0, "no overruns");
+	CHECK(st.in_peak > 0.45f && st.in_peak <= 0.51f, "in peak %f", st.in_peak);
+	CHECK(st.out_peak > 0.45f && st.out_peak <= 0.51f, "out peak %f", st.out_peak);
+	en_core_get_stats(core, &st);
+	CHECK(st.in_peak == 0.0f, "peaks reset");
+
+	free(in);
+	free(out);
+	en_core_free(core);
+	CHECK(mock_df_live_instances == 0, "engine freed");
+}
+
+static void test_bypass_keeps_timing(void)
+{
+	/* With the filter off the signal must come out unchanged and with the
+	 * same timing as with it on (the mock engine is a pure delay, so both
+	 * paths must be identical). */
+	for (int enabled = 0; enabled <= 1; enabled++) {
+		en_core_t *core = en_core_create();
+		struct en_core_params p;
+		en_core_default_params(&p);
+		p.enabled = enabled != 0;
+		en_core_set_params(core, &p);
+		/* Start state follows the setting after reset. */
+		en_core_reset(core);
+
+		const size_t total = 48000;
+		float *in = malloc((total + 3000) * sizeof(float));
+		float *out = calloc(total, sizeof(float));
+		for (size_t n = 0; n < total + 3000; n++)
+			in[n] = tone(n + 1, 300.0);
+		run_lockstep(core, in, out, total);
+
+		size_t first = 0;
+		while (first < total && out[first] == 0.0f)
+			first++;
+		int bad = 0;
+		for (size_t n = 0; first + n < total; n++)
+			if (out[first + n] != in[n])
+				bad++;
+		CHECK(bad == 0, "enabled=%d: %d samples differ", enabled, bad);
+		CHECK(first >= MOCK_DELAY, "enabled=%d: latency %zu", enabled, first);
+
+		free(in);
+		free(out);
+		en_core_free(core);
+	}
+}
+
+static void test_toggle_is_smooth(void)
+{
+	/* Real engines change the signal, so use the mock with a different
+	 * gain by running the EQ: toggling the filter itself must not click.
+	 * With the mock, wet and dry are identical, so any discontinuity
+	 * would come from the crossfade logic. */
+	en_core_t *core = en_core_create();
+	const size_t total = 48000 * 2;
+	float *in = malloc(total * sizeof(float));
+	float *out = calloc(total, sizeof(float));
+	for (size_t n = 0; n < total; n++)
+		in[n] = tone(n + 1, 200.0);
+
+	struct en_core_params p;
+	en_core_default_params(&p);
+	size_t pushed = 0, pulled = 0;
+	int toggles = 0;
+	while (pulled < total) {
+		if (pulled / 4800 != (size_t)toggles && pulled / 4800 > 0) {
+			toggles = (int)(pulled / 4800);
+			p.enabled = (toggles % 2) == 0;
+			en_core_set_params(core, &p);
+		}
+		while (pushed < pulled + 2000 && pushed < total) {
+			en_core_push(core, in + pushed, 480);
+			pushed += 480;
+		}
+		en_core_pull(core, out + pulled, 480);
+		pulled += 480;
+	}
+	/* Output is a continuous sine: biggest step between neighbours must
+	 * stay near the sine's own maximum step. */
+	float max_step = 0.0f;
+	size_t start = 0;
+	while (start < total && out[start] == 0.0f)
+		start++;
+	for (size_t n = start + 1; n < total; n++) {
+		float d = fabsf(out[n] - out[n - 1]);
+		if (d > max_step)
+			max_step = d;
+	}
+	const float sine_step = (float)(0.5 * 2.0 * PI * 200.0 / 48000.0);
+	CHECK(max_step < sine_step * 1.05f, "max step %f vs %f", max_step, sine_step);
+	free(in);
+	free(out);
+	en_core_free(core);
+}
+
+static void test_drift(void)
+{
+	/* The microphone clock runs 0.05 % fast (and then slow); the output
+	 * keeps a constant delay without gaps or repeats. Output stays a clean
+	 * sine (no jumps). */
+	const double ratios[] = {1.0005, 0.9995, 1.002};
+	for (int r = 0; r < 3; r++) {
+		en_core_t *core = en_core_create();
+		const double in_per_out = ratios[r];
+		const size_t out_total = 48000 * 60;
+		float *chunk_in = malloc(4096 * sizeof(float));
+		float out[480];
+		double in_pos = 0.0, produced = 0.0;
+		size_t in_index = 0;
+		float prev = 0.0f;
+		float max_step = 0.0f;
+		size_t min_buf = (size_t)-1, max_buf = 0;
+		int started = 0;
+		for (size_t pulled = 0; pulled < out_total; pulled += 480) {
+			/* Input the microphone delivered during these 480 output
+			 * samples. */
+			in_pos += 480.0 * in_per_out;
+			size_t want = (size_t)in_pos - in_index;
+			while (want > 0) {
+				size_t n = want > 4096 ? 4096 : want;
+				for (size_t i = 0; i < n; i++)
+					chunk_in[i] = tone(in_index + i, 500.0);
+				en_core_push(core, chunk_in, n);
+				in_index += n;
+				want -= n;
+			}
+			size_t real = en_core_pull(core, out, 480);
+			(void)produced;
+			if (real == 480) {
+				for (size_t i = 0; i < 480; i++) {
+					if (started) {
+						float d = fabsf(out[i] - prev);
+						if (d > max_step)
+							max_step = d;
+					}
+					prev = out[i];
+					started = 1;
+				}
+				struct en_core_stats st;
+				en_core_get_stats(core, &st);
+				if (pulled > 48000) {
+					if (st.buffered < min_buf)
+						min_buf = st.buffered;
+					if (st.buffered > max_buf)
+						max_buf = st.buffered;
+				}
+			}
+		}
+		struct en_core_stats st;
+		en_core_get_stats(core, &st);
+		CHECK(st.underruns == 0, "ratio %f: underruns %llu", in_per_out, (unsigned long long)st.underruns);
+		CHECK(st.overruns == 0, "ratio %f: overruns %llu", in_per_out, (unsigned long long)st.overruns);
+		CHECK(min_buf > 300 && max_buf < 4000, "ratio %f: buffer %zu..%zu", in_per_out, min_buf, max_buf);
+		/* 500 Hz at 0.5 has a step of 0.033; allow resampling + 0.4 %. */
+		CHECK(max_step < 0.036f, "ratio %f: max step %f", in_per_out, max_step);
+		free(chunk_in);
+		en_core_free(core);
+	}
+}
+
+static void test_underrun_and_recovery(void)
+{
+	en_core_t *core = en_core_create();
+	float out[480];
+	float in[480];
+	for (int i = 0; i < 480; i++) {
+		out[i] = 1.0f;
+		in[i] = 0.25f;
+	}
+	/* Nothing pushed yet. */
+	size_t real = en_core_pull(core, out, 480);
+	CHECK(real == 0, "no audio yet");
+	for (int i = 0; i < 480; i++)
+		CHECK(out[i] == 0.0f, "silence");
+
+	/* Fill it up and drain it to the end. */
+	for (int i = 0; i < 20; i++)
+		en_core_push(core, in, 480);
+	size_t total_real = 0;
+	for (int i = 0; i < 30; i++)
+		total_real += en_core_pull(core, out, 480);
+	struct en_core_stats st;
+	en_core_get_stats(core, &st);
+	CHECK(st.underruns == 1, "one underrun (%llu)", (unsigned long long)st.underruns);
+	CHECK(total_real > 0, "played something");
+
+	/* After the underrun it waits for the buffer to fill again. */
+	en_core_push(core, in, 480);
+	real = en_core_pull(core, out, 480);
+	CHECK(real == 0, "waits for refill");
+	for (int i = 0; i < 10; i++)
+		en_core_push(core, in, 480);
+	real = en_core_pull(core, out, 480);
+	CHECK(real == 480, "resumes");
+	en_core_free(core);
+}
+
+static void test_overrun(void)
+{
+	en_core_t *core = en_core_create();
+	float in[4800];
+	for (int i = 0; i < 4800; i++)
+		in[i] = tone((size_t)i, 440.0);
+	for (int i = 0; i < 40; i++) /* 4 seconds with nobody listening */
+		en_core_push(core, in, 4800);
+	struct en_core_stats st;
+	en_core_get_stats(core, &st);
+	CHECK(st.overruns > 0, "overrun counted");
+	CHECK(st.buffered <= 48000, "buffer bounded (%zu)", st.buffered);
+	float out[480];
+	CHECK(en_core_pull(core, out, 480) == 480, "still plays");
+	en_core_free(core);
+}
+
+static void test_params_and_eq(void)
+{
+	en_core_t *core = en_core_create();
+	struct en_core_params p;
+	en_core_default_params(&p);
+	p.atten_db = 30.0f;
+	p.post_filter = 0.5f;
+	en_core_set_params(core, &p);
+	float chunk[480] = {0};
+	en_core_push(core, chunk, 480);
+	CHECK(mock_df_last_atten == 30.0f, "attenuation passed on (%f)", mock_df_last_atten);
+	CHECK(mock_df_last_beta == 0.5f, "post filter passed on (%f)", mock_df_last_beta);
+
+	/* Out of range / garbage values are tamed. */
+	p.atten_db = 1000.0f;
+	p.post_filter = -3.0f;
+	en_core_set_params(core, &p);
+	en_core_push(core, chunk, 480);
+	CHECK(mock_df_last_atten == 100.0f, "attenuation clamped (%f)", mock_df_last_atten);
+	CHECK(mock_df_last_beta == 0.0f, "post filter clamped (%f)", mock_df_last_beta);
+	p.atten_db = NAN;
+	p.post_filter = NAN;
+	en_core_set_params(core, &p);
+	en_core_push(core, chunk, 480);
+	CHECK(mock_df_last_atten == 100.0f, "NaN attenuation (%f)", mock_df_last_atten);
+	en_core_free(core);
+
+	/* EQ: a +12 dB bass boost raises the level of a 100 Hz tone ~ 8 dB
+	 * or more; a low cut removes 30 Hz. */
+	for (int variant = 0; variant < 2; variant++) {
+		core = en_core_create();
+		en_core_default_params(&p);
+		p.eq.enabled = variant == 1;
+		p.eq.low_cut = false;
+		p.eq.bass_db = 12.0;
+		p.eq.low_mid_db = 0.0;
+		p.eq.presence_db = 0.0;
+		p.eq.treble_db = 0.0;
+		en_core_set_params(core, &p);
+		const size_t total = 48000;
+		float *in = malloc((total + 3000) * sizeof(float));
+		float *out = calloc(total, sizeof(float));
+		for (size_t n = 0; n < total + 3000; n++)
+			in[n] = 0.1f * (float)sin(2.0 * PI * 100.0 * (double)n / 48000.0);
+		run_lockstep(core, in, out, total);
+		float peak = 0.0f;
+		for (size_t n = total / 2; n < total; n++)
+			if (fabsf(out[n]) > peak)
+				peak = fabsf(out[n]);
+		if (variant == 0)
+			CHECK(fabsf(peak - 0.1f) < 0.002f, "EQ off leaves level (%f)", peak);
+		else
+			CHECK(peak > 0.1f * 2.5f, "EQ on boosts bass (%f)", peak);
+		free(in);
+		free(out);
+		en_core_free(core);
+	}
+}
+
+static void test_engine_failure_and_bad_input(void)
+{
+	en_core_t *core = en_core_create();
+	mock_df_fail_process = 1;
+	float in[960];
+	for (int i = 0; i < 960; i++)
+		in[i] = 0.3f;
+	in[10] = NAN;
+	in[20] = INFINITY;
+	en_core_push(core, in, 960);
+	mock_df_fail_process = 0;
+	struct en_core_stats st;
+	en_core_get_stats(core, &st);
+	CHECK(st.engine_errors == 2, "errors counted (%llu)", (unsigned long long)st.engine_errors);
+	CHECK(st.in_peak <= 4.0f, "input bounded (%f)", st.in_peak);
+
+	/* Output has no NaN and stays within full scale. */
+	for (int i = 0; i < 3; i++)
+		en_core_push(core, in, 960);
+	float out[480];
+	for (int i = 0; i < 6; i++) {
+		en_core_pull(core, out, 480);
+		for (int k = 0; k < 480; k++)
+			CHECK(out[k] == out[k] && fabsf(out[k]) <= 1.0f, "sample %d sane", k);
+	}
+	en_core_free(core);
+
+	/* NULL safety. */
+	en_core_push(NULL, in, 10);
+	en_core_push(NULL, NULL, 10);
+	float o[4] = {1, 1, 1, 1};
+	CHECK(en_core_pull(NULL, o, 4) == 0 && o[0] == 0.0f, "pull(NULL) gives silence");
+	en_core_set_params(NULL, NULL);
+	en_core_free(NULL);
+	en_core_reset(NULL);
+	en_core_get_stats(NULL, &st);
+	CHECK(en_core_sample_rate(NULL) == 0, "rate(NULL)");
+
+	mock_df_fail_create = 1;
+	CHECK(en_core_create() == NULL, "create fails cleanly");
+	mock_df_fail_create = 0;
+	CHECK(mock_df_live_instances == 0, "no leaked engine");
+}
+
+int main(void)
+{
+	test_basic();
+	test_bypass_keeps_timing();
+	test_toggle_is_smooth();
+	test_drift();
+	test_underrun_and_recovery();
+	test_overrun();
+	test_params_and_eq();
+	test_engine_failure_and_bad_input();
+
+	printf("%d checks, %d failed\n", checks, failures);
+	return failures ? 1 : 0;
+}

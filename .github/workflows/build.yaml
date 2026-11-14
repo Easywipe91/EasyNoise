@@ -120,6 +120,30 @@ jobs:
             }
           }
 
+      # EasyNoise.exe: starts, needs no runtime packages, and runs noise and a
+      # voice-like tone through the complete pipeline with the real model.
+      - name: Test app
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'build_x64/RelWithDebInfo/EasyNoise.exe').Path
+          Write-Host ('EasyNoise.exe: {0:N1} MB' -f ((Get-Item $exe).Length / 1MB))
+
+          # The Visual C++ runtime must not be needed (static linking).
+          $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+          foreach ($dll in @('VCRUNTIME140', 'MSVCP140', 'api-ms-win-crt')) {
+            if ($text -match $dll) { throw "EasyNoise.exe depends on $dll" }
+          }
+
+          $report = Join-Path $env:RUNNER_TEMP 'selftest.txt'
+          $process = Start-Process -FilePath $exe -ArgumentList '--selftest', $report -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report } else { Write-Host 'no report written' }
+          if ($process.ExitCode -ne 0) { throw "Self test failed with exit code $($process.ExitCode)" }
+
+          $devices = Join-Path $env:RUNNER_TEMP 'devices.txt'
+          $process = Start-Process -FilePath $exe -ArgumentList '--list-devices', $devices -Wait -PassThru
+          if (Test-Path $devices) { Get-Content $devices } else { Write-Host 'no device report written' }
+          if ($process.ExitCode -ne 0) { throw "Device listing failed with exit code $($process.ExitCode)" }
+
       - name: Check package contents
         run: |
           $ErrorActionPreference = 'Stop'
@@ -142,4 +166,11 @@ jobs:
         with:
           name: easynoise-windows-x64
           path: release
+          if-no-files-found: error
+
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: easynoise-app-windows-x64
+          path: build_x64/RelWithDebInfo/EasyNoise.exe
           if-no-files-found: error
