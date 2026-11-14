@@ -4,6 +4,7 @@
 # Except for default project files
 !/.github
 !/cmake
+!/app
 !/data
 !/deepfilter
 !/src
