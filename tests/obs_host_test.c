@@ -305,6 +305,8 @@ int main(int argc, char **argv)
 	obs_data_t *settings = obs_source_get_settings(filter);
 	CHECK(obs_data_get_int(settings, "attenuation_db") == 100, "unexpected default attenuation");
 	CHECK(!obs_data_get_bool(settings, "post_filter"), "unexpected default post filter");
+	CHECK(!obs_data_get_bool(settings, "eq_enabled"), "equalizer must be off by default");
+	CHECK(obs_data_get_double(settings, "eq_bass") == 3.0, "unexpected default equalizer setting");
 	obs_data_release(settings);
 
 	obs_properties_t *props = obs_source_properties(filter);
@@ -313,6 +315,12 @@ int main(int argc, char **argv)
 		CHECK(obs_properties_get(props, "attenuation_db") != NULL, "attenuation slider missing");
 		CHECK(obs_properties_get(props, "post_filter") != NULL, "post filter checkbox missing");
 		CHECK(obs_properties_get(props, "engine_status") == NULL, "engine failure notice is shown");
+		CHECK(obs_properties_get(props, "eq_enabled") != NULL, "equalizer group missing");
+		CHECK(obs_properties_get(props, "eq_low_cut") != NULL, "equalizer low cut missing");
+		CHECK(obs_properties_get(props, "eq_bass") != NULL, "equalizer bass slider missing");
+		CHECK(obs_properties_get(props, "eq_low_mid") != NULL, "equalizer low-mid slider missing");
+		CHECK(obs_properties_get(props, "eq_presence") != NULL, "equalizer presence slider missing");
+		CHECK(obs_properties_get(props, "eq_treble") != NULL, "equalizer treble slider missing");
 		obs_properties_destroy(props);
 	}
 
@@ -363,7 +371,38 @@ int main(int argc, char **argv)
 	printf("obs test: with post filter noise reduced by %.1f dB\n", with_pf);
 	CHECK(with_pf >= 10.0, "post filter run only reduced noise by %.1f dB", with_pf);
 
-	/* 4. Bookkeeping: nothing lost, packets in order, timestamps corrected by the latency. */
+	/* 4. Equalizer. With a 6 dB limit half of the input passes through, so
+	 * the equalizer has something to work on: cutting the highs by 12 dB
+	 * must lower the level of white noise clearly, boosting must raise it. */
+	settings = obs_data_create();
+	obs_data_set_int(settings, "attenuation_db", 6);
+	obs_data_set_bool(settings, "post_filter", false);
+	obs_data_set_bool(settings, "eq_enabled", true);
+	obs_data_set_bool(settings, "eq_low_cut", false);
+	obs_data_set_double(settings, "eq_bass", 0.0);
+	obs_data_set_double(settings, "eq_low_mid", 0.0);
+	obs_data_set_double(settings, "eq_presence", -12.0);
+	obs_data_set_double(settings, "eq_treble", -12.0);
+	obs_source_update(filter, settings);
+	obs_data_release(settings);
+	feed(&f, 2.0, 0);
+	feed(&f, 2.0, 1);
+	const double eq_cut = reduction_db(&f);
+	printf("obs test: 6 dB limit plus treble cut reduces noise by %.1f dB\n", eq_cut);
+	CHECK(eq_cut > limited + 3.0, "equalizer cut had no effect (%.1f dB vs %.1f dB)", eq_cut, limited);
+
+	settings = obs_data_create();
+	obs_data_set_double(settings, "eq_presence", 12.0);
+	obs_data_set_double(settings, "eq_treble", 12.0);
+	obs_source_update(filter, settings);
+	obs_data_release(settings);
+	feed(&f, 2.0, 0);
+	feed(&f, 2.0, 1);
+	const double eq_boost = reduction_db(&f);
+	printf("obs test: 6 dB limit plus treble boost reduces noise by %.1f dB\n", eq_boost);
+	CHECK(eq_boost < limited - 3.0, "equalizer boost had no effect (%.1f dB vs %.1f dB)", eq_boost, limited);
+
+	/* 5. Bookkeeping: nothing lost, packets in order, timestamps corrected by the latency. */
 	const int64_t held_back = (int64_t)f.frames - (int64_t)cap.frames;
 	const int64_t ts_shift_us = ((int64_t)f.first_ts - (int64_t)cap.first_ts) / 1000;
 	printf("obs test: %d frames in, %d frames out in %d packets, first timestamp shifted by %d us\n", (int)f.frames,

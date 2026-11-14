@@ -29,10 +29,19 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <util/threading.h>
 #include <plugin-support.h>
 
+#include <math.h>
+
 #include "easynoise-df.h"
+#include "easynoise-eq.h"
 
 #define S_ATTENUATION "attenuation_db"
 #define S_POST_FILTER "post_filter"
+#define S_EQ_ENABLED "eq_enabled"
+#define S_EQ_LOW_CUT "eq_low_cut"
+#define S_EQ_BASS "eq_bass"
+#define S_EQ_LOW_MID "eq_low_mid"
+#define S_EQ_PRESENCE "eq_presence"
+#define S_EQ_TREBLE "eq_treble"
 
 #define TEXT_NAME obs_module_text("EasyNoise.Name")
 #define TEXT_ATTENUATION obs_module_text("EasyNoise.Attenuation")
@@ -40,6 +49,17 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define TEXT_POST_FILTER obs_module_text("EasyNoise.PostFilter")
 #define TEXT_POST_FILTER_DESC obs_module_text("EasyNoise.PostFilter.Description")
 #define TEXT_ENGINE_FAILED obs_module_text("EasyNoise.EngineFailed")
+#define TEXT_EQ obs_module_text("EasyNoise.Equalizer")
+#define TEXT_EQ_LOW_CUT obs_module_text("EasyNoise.Equalizer.LowCut")
+#define TEXT_EQ_LOW_CUT_DESC obs_module_text("EasyNoise.Equalizer.LowCut.Description")
+#define TEXT_EQ_BASS obs_module_text("EasyNoise.Equalizer.Bass")
+#define TEXT_EQ_BASS_DESC obs_module_text("EasyNoise.Equalizer.Bass.Description")
+#define TEXT_EQ_LOW_MID obs_module_text("EasyNoise.Equalizer.LowMid")
+#define TEXT_EQ_LOW_MID_DESC obs_module_text("EasyNoise.Equalizer.LowMid.Description")
+#define TEXT_EQ_PRESENCE obs_module_text("EasyNoise.Equalizer.Presence")
+#define TEXT_EQ_PRESENCE_DESC obs_module_text("EasyNoise.Equalizer.Presence.Description")
+#define TEXT_EQ_TREBLE obs_module_text("EasyNoise.Equalizer.Treble")
+#define TEXT_EQ_TREBLE_DESC obs_module_text("EasyNoise.Equalizer.Treble.Description")
 
 /* Attenuation limit in dB. The maximum means "no limit". */
 #define ATTENUATION_MIN 6
@@ -48,6 +68,17 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 /* Strength used by DeepFilterNet when the post filter is switched on. */
 #define POST_FILTER_BETA 0.02f
+
+/* Equalizer gains travel between threads as whole hundredths of a dB. */
+#define EQ_GAIN_SCALE 100.0
+#define EQ_GAIN_COUNT 4
+
+/* What the equalizer starts with when it is switched on: a fuller, clearer voice. */
+#define EQ_DEFAULT_LOW_CUT true
+#define EQ_DEFAULT_BASS 3.0
+#define EQ_DEFAULT_LOW_MID -2.0
+#define EQ_DEFAULT_PRESENCE 2.0
+#define EQ_DEFAULT_TREBLE 1.0
 
 #define EN_MAX_CHANNELS MAX_AUDIO_CHANNELS
 
@@ -75,6 +106,9 @@ struct easynoise_data {
 	/* ---- written by update() (UI thread), read by the audio thread ---- */
 	volatile long attenuation_db;
 	volatile long post_filter;
+	volatile long eq_enabled;
+	volatile long eq_low_cut;
+	volatile long eq_gains[EQ_GAIN_COUNT]; /* bass, low-mid, presence, treble */
 	volatile bool settings_changed;
 
 	/* ---- audio thread only ---- */
@@ -82,6 +116,7 @@ struct easynoise_data {
 	uint64_t resampler_in_delay_ns;
 	uint64_t resampler_out_delay_ns;
 	bool process_error_logged;
+	struct en_eq eq; /* applied to the processed audio, at the OBS rate */
 	struct deque info_buffer;
 	struct deque model_input[EN_MAX_CHANNELS];    /* at model rate */
 	struct deque output_buffers[EN_MAX_CHANNELS]; /* at OBS rate */
@@ -229,6 +264,25 @@ static void easynoise_update(void *data, obs_data_t *settings)
 
 	os_atomic_store_long(&en->attenuation_db, attenuation);
 	os_atomic_store_long(&en->post_filter, obs_data_get_bool(settings, S_POST_FILTER) ? 1 : 0);
+
+	const char *const gain_names[EQ_GAIN_COUNT] = {S_EQ_BASS, S_EQ_LOW_MID, S_EQ_PRESENCE, S_EQ_TREBLE};
+
+	os_atomic_store_long(&en->eq_enabled, obs_data_get_bool(settings, S_EQ_ENABLED) ? 1 : 0);
+	os_atomic_store_long(&en->eq_low_cut, obs_data_get_bool(settings, S_EQ_LOW_CUT) ? 1 : 0);
+
+	for (size_t i = 0; i < EQ_GAIN_COUNT; i++) {
+		double gain = obs_data_get_double(settings, gain_names[i]);
+
+		if (!(gain == gain)) /* NaN */
+			gain = 0.0;
+		else if (gain > EN_EQ_MAX_GAIN_DB)
+			gain = EN_EQ_MAX_GAIN_DB;
+		else if (gain < -EN_EQ_MAX_GAIN_DB)
+			gain = -EN_EQ_MAX_GAIN_DB;
+
+		os_atomic_store_long(&en->eq_gains[i], lround(gain * EQ_GAIN_SCALE));
+	}
+
 	os_atomic_store_bool(&en->settings_changed, true);
 }
 
@@ -284,6 +338,7 @@ static void easynoise_reset_buffers(struct easynoise_data *en)
 	}
 
 	easynoise_clear_deque(&en->info_buffer);
+	en_eq_reset(&en->eq);
 }
 
 static void easynoise_apply_settings(struct easynoise_data *en)
@@ -291,10 +346,21 @@ static void easynoise_apply_settings(struct easynoise_data *en)
 	const float attenuation = (float)os_atomic_load_long(&en->attenuation_db);
 	const float beta = os_atomic_load_long(&en->post_filter) ? POST_FILTER_BETA : 0.0f;
 
+	struct en_eq_settings eq_settings;
+
 	for (size_t c = 0; c < en->channels; c++) {
 		en_df_set_atten_lim(en->states[c], attenuation);
 		en_df_set_post_filter(en->states[c], beta);
 	}
+
+	eq_settings.enabled = os_atomic_load_long(&en->eq_enabled) != 0;
+	eq_settings.low_cut = os_atomic_load_long(&en->eq_low_cut) != 0;
+	eq_settings.bass_db = (double)os_atomic_load_long(&en->eq_gains[0]) / EQ_GAIN_SCALE;
+	eq_settings.low_mid_db = (double)os_atomic_load_long(&en->eq_gains[1]) / EQ_GAIN_SCALE;
+	eq_settings.presence_db = (double)os_atomic_load_long(&en->eq_gains[2]) / EQ_GAIN_SCALE;
+	eq_settings.treble_db = (double)os_atomic_load_long(&en->eq_gains[3]) / EQ_GAIN_SCALE;
+
+	en_eq_configure(&en->eq, &eq_settings, (double)en->sample_rate);
 }
 
 /* Number of frames at rate "to" that correspond to "frames" at rate "from". */
@@ -437,6 +503,7 @@ static struct obs_audio_data *easynoise_filter_audio(void *data, struct obs_audi
 	for (size_t c = 0; c < en->channels; c++) {
 		en->output_audio.data[c] = (uint8_t *)&en->output_data.array[c * (size_t)info.frames];
 		deque_pop_front(&en->output_buffers[c], en->output_audio.data[c], out_bytes);
+		en_eq_process(&en->eq, c, (float *)en->output_audio.data[c], info.frames);
 	}
 
 	latency_ns = en->latency_ns + en->resampler_in_delay_ns + en->resampler_out_delay_ns;
@@ -452,6 +519,22 @@ static void easynoise_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_int(settings, S_ATTENUATION, ATTENUATION_DEFAULT);
 	obs_data_set_default_bool(settings, S_POST_FILTER, false);
+
+	obs_data_set_default_bool(settings, S_EQ_ENABLED, false);
+	obs_data_set_default_bool(settings, S_EQ_LOW_CUT, EQ_DEFAULT_LOW_CUT);
+	obs_data_set_default_double(settings, S_EQ_BASS, EQ_DEFAULT_BASS);
+	obs_data_set_default_double(settings, S_EQ_LOW_MID, EQ_DEFAULT_LOW_MID);
+	obs_data_set_default_double(settings, S_EQ_PRESENCE, EQ_DEFAULT_PRESENCE);
+	obs_data_set_default_double(settings, S_EQ_TREBLE, EQ_DEFAULT_TREBLE);
+}
+
+static void easynoise_add_eq_slider(obs_properties_t *props, const char *name, const char *text, const char *description)
+{
+	obs_property_t *prop =
+		obs_properties_add_float_slider(props, name, text, -EN_EQ_MAX_GAIN_DB, EN_EQ_MAX_GAIN_DB, 0.5);
+
+	obs_property_float_set_suffix(prop, " dB");
+	obs_property_set_long_description(prop, description);
 }
 
 static obs_properties_t *easynoise_properties(void *data)
@@ -472,6 +555,18 @@ static obs_properties_t *easynoise_properties(void *data)
 
 	prop = obs_properties_add_bool(props, S_POST_FILTER, TEXT_POST_FILTER);
 	obs_property_set_long_description(prop, TEXT_POST_FILTER_DESC);
+
+	/* Equalizer: a group with its own on/off checkbox. */
+	obs_properties_t *eq_props = obs_properties_create();
+
+	prop = obs_properties_add_bool(eq_props, S_EQ_LOW_CUT, TEXT_EQ_LOW_CUT);
+	obs_property_set_long_description(prop, TEXT_EQ_LOW_CUT_DESC);
+	easynoise_add_eq_slider(eq_props, S_EQ_BASS, TEXT_EQ_BASS, TEXT_EQ_BASS_DESC);
+	easynoise_add_eq_slider(eq_props, S_EQ_LOW_MID, TEXT_EQ_LOW_MID, TEXT_EQ_LOW_MID_DESC);
+	easynoise_add_eq_slider(eq_props, S_EQ_PRESENCE, TEXT_EQ_PRESENCE, TEXT_EQ_PRESENCE_DESC);
+	easynoise_add_eq_slider(eq_props, S_EQ_TREBLE, TEXT_EQ_TREBLE, TEXT_EQ_TREBLE_DESC);
+
+	obs_properties_add_group(props, S_EQ_ENABLED, TEXT_EQ, OBS_GROUP_CHECKABLE, eq_props);
 
 	return props;
 }

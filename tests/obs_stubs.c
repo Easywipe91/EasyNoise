@@ -19,6 +19,12 @@ uint32_t stub_sample_rate = 48000;
 uint32_t stub_channels = 2;
 long long stub_setting_attenuation = 100;
 int stub_setting_post_filter = 0;
+int stub_setting_eq_enabled = 0;
+int stub_setting_eq_low_cut = 0;
+double stub_setting_eq_bass = 0.0;
+double stub_setting_eq_low_mid = 0.0;
+double stub_setting_eq_presence = 0.0;
+double stub_setting_eq_treble = 0.0;
 int stub_resampler_fail_create = 0;
 int stub_resampler_fail_resample = 0;
 long stub_live_allocations = 0;
@@ -90,9 +96,34 @@ long long obs_data_get_int(obs_data_t *data, const char *name)
 bool obs_data_get_bool(obs_data_t *data, const char *name)
 {
 	UNUSED_PARAMETER(data);
-	if (strcmp(name, "post_filter") != 0)
-		abort();
-	return stub_setting_post_filter != 0;
+	if (strcmp(name, "post_filter") == 0)
+		return stub_setting_post_filter != 0;
+	if (strcmp(name, "eq_enabled") == 0)
+		return stub_setting_eq_enabled != 0;
+	if (strcmp(name, "eq_low_cut") == 0)
+		return stub_setting_eq_low_cut != 0;
+	abort();
+}
+
+double obs_data_get_double(obs_data_t *data, const char *name)
+{
+	UNUSED_PARAMETER(data);
+	if (strcmp(name, "eq_bass") == 0)
+		return stub_setting_eq_bass;
+	if (strcmp(name, "eq_low_mid") == 0)
+		return stub_setting_eq_low_mid;
+	if (strcmp(name, "eq_presence") == 0)
+		return stub_setting_eq_presence;
+	if (strcmp(name, "eq_treble") == 0)
+		return stub_setting_eq_treble;
+	abort();
+}
+
+void obs_data_set_default_double(obs_data_t *data, const char *name, double val)
+{
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(name);
+	UNUSED_PARAMETER(val);
 }
 
 void obs_data_set_default_int(obs_data_t *data, const char *name, long long val)
@@ -142,6 +173,35 @@ obs_property_t *obs_properties_add_int_slider(obs_properties_t *props, const cha
 	UNUSED_PARAMETER(min);
 	UNUSED_PARAMETER(max);
 	UNUSED_PARAMETER(step);
+	return (obs_property_t *)&dummy_prop;
+}
+
+obs_property_t *obs_properties_add_float_slider(obs_properties_t *props, const char *name, const char *description,
+						double min, double max, double step)
+{
+	UNUSED_PARAMETER(props);
+	UNUSED_PARAMETER(name);
+	UNUSED_PARAMETER(description);
+	UNUSED_PARAMETER(min);
+	UNUSED_PARAMETER(max);
+	UNUSED_PARAMETER(step);
+	return (obs_property_t *)&dummy_prop;
+}
+
+void obs_property_float_set_suffix(obs_property_t *p, const char *suffix)
+{
+	UNUSED_PARAMETER(p);
+	UNUSED_PARAMETER(suffix);
+}
+
+obs_property_t *obs_properties_add_group(obs_properties_t *props, const char *name, const char *description,
+					 enum obs_group_type type, obs_properties_t *group)
+{
+	UNUSED_PARAMETER(props);
+	UNUSED_PARAMETER(name);
+	UNUSED_PARAMETER(description);
+	UNUSED_PARAMETER(type);
+	UNUSED_PARAMETER(group);
 	return (obs_property_t *)&dummy_prop;
 }
 

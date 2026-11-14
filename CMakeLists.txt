@@ -15,7 +15,12 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
 target_sources(
   ${CMAKE_PROJECT_NAME}
-  PRIVATE src/plugin-main.c src/easynoise-filter.c src/easynoise-df.h
+  PRIVATE
+    src/plugin-main.c
+    src/easynoise-filter.c
+    src/easynoise-eq.c
+    src/easynoise-eq.h
+    src/easynoise-df.h
 )
 
 # ------------------------------------------------------------------------------
@@ -83,6 +88,9 @@ if(ENABLE_TESTS)
   add_executable(easynoise-engine-test tests/engine_test.c)
   add_dependencies(easynoise-engine-test easynoise-df)
   target_link_libraries(easynoise-engine-test PRIVATE "${_df_library}" ${_df_system_libraries})
+
+  # Checks the equalizer's frequency response.
+  add_executable(easynoise-eq-test tests/test_eq.c src/easynoise-eq.c)
 
   # Loads the built plugin into a real (audio only) libobs instance.
   add_executable(easynoise-obs-test tests/obs_host_test.c)

@@ -48,6 +48,21 @@ die Adresszeile des Explorers einfügen.
 | --- | --- |
 | Maximale Rauschminderung | Wie stark Geräusche höchstens abgesenkt werden. 100 dB entfernt so viel wie möglich, niedrigere Werte lassen etwas Raumklang übrig. |
 | Restgeräusche stärker unterdrücken | Dämpft leise Reste zwischen den Wörtern zusätzlich. Die Stimme kann etwas dünner klingen. |
+| Stimm-Equalizer | Formt den Klang der Stimme nach der Rauschunterdrückung. Standardmäßig aus. |
+
+Der Equalizer hat einen Hochpass und vier Regler von −12 bis +12 dB:
+
+| Regler | Frequenz | Wofür |
+| --- | --- | --- |
+| Rumpeln entfernen | unter 80 Hz | Stöße am Tisch, Griffgeräusche, Brummen |
+| Fülle | 180 Hz | Anheben für eine vollere, wärmere Stimme |
+| Mulm | 400 Hz | Leicht absenken, wenn die Stimme dumpf klingt |
+| Präsenz | 3,5 kHz | Anheben für mehr Klarheit und Verständlichkeit |
+| Brillanz | 8 kHz | Anheben für mehr Glanz, absenken bei spitzen S-Lauten |
+
+Starke Anhebungen machen das Signal lauter. Wenn der Pegel in den roten
+Bereich kommt, die Lautstärke der Quelle senken oder dahinter den
+OBS-Filter „Limiter" setzen.
 
 ### Gut zu wissen
 
@@ -80,6 +95,7 @@ cmake --install build_x64 --prefix release --config RelWithDebInfo
 | Pfad | Inhalt |
 | --- | --- |
 | `src/easynoise-filter.c` | Der OBS-Filter: Pufferung, Abtastratenwandlung, Einstellungen |
+| `src/easynoise-eq.c` | Der Stimm-Equalizer |
 | `src/plugin-main.c` | Anmeldung des Plugins bei OBS |
 | `deepfilter/` | Rust-Bibliothek, die DeepFilterNet über eine kleine C-Schnittstelle bereitstellt |
 | `data/locale/` | Texte (Deutsch, Englisch) |
@@ -96,6 +112,9 @@ Bei jedem Build auf GitHub laufen zwei Testprogramme unter Windows mit:
 - `easynoise-obs-test` startet libobs ohne Fenster, lädt das fertig gepackte
   Plugin so wie OBS es tut, hängt den Filter an eine Quelle und schickt Ton
   hindurch, bei 48 kHz und 44,1 kHz, auf Deutsch und Englisch.
+
+- `easynoise-eq-test` prüft, dass jeder Equalizer-Regler den Pegel bei den
+  richtigen Frequenzen um den eingestellten Wert ändert.
 
 Zusätzlich gibt es einen Test der Pufferlogik, der ohne Windows auskommt. Er
 baut den echten Filter gegen die OBS-Header und ersetzt DeepFilterNet durch

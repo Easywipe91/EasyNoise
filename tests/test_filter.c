@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/easynoise-eq.h"
 #include "mock.h"
 
 extern struct obs_source_info easynoise_filter;
@@ -493,6 +494,105 @@ static void test_settings(void)
 	destroy_and_check_leaks(filter);
 }
 
+/* With the equalizer on, the output must be exactly what the equalizer
+ * makes of the delayed input - no matter how the audio is cut into packets. */
+static void test_equalizer(const char *name, uint32_t rate_unused, uint32_t channels, uint32_t max_size)
+{
+	struct run r;
+	struct en_eq reference;
+	struct en_eq_settings settings;
+	current_test = name;
+	(void)rate_unused;
+
+	stub_setting_eq_enabled = 1;
+	stub_setting_eq_low_cut = 1;
+	stub_setting_eq_bass = 4.0;
+	stub_setting_eq_low_mid = -3.0;
+	stub_setting_eq_presence = 3.5;
+	stub_setting_eq_treble = 2.0;
+
+	void *filter = create_filter(48000, channels);
+	run_init(&r, channels, 48000, SIGNAL_NOISE);
+
+	for (uint32_t p = 0; p < 1500; p++)
+		run_packet(&r, filter, 1 + rnd(max_size));
+
+	check_packets(&r, (uint64_t)MOCK_DELAY * 1000000000ULL / MOCK_RATE);
+
+	memset(&settings, 0, sizeof(settings));
+	settings.enabled = true;
+	settings.low_cut = true;
+	settings.bass_db = 4.0;
+	settings.low_mid_db = -3.0;
+	settings.presence_db = 3.5;
+	settings.treble_db = 2.0;
+	memset(&reference, 0, sizeof(reference));
+	en_eq_configure(&reference, &settings, 48000.0);
+
+	float *expected = malloc((r.out_len ? r.out_len : 1) * sizeof(float));
+	const size_t eq_len = r.out_len;
+	for (size_t c = 0; c < r.channels; c++) {
+		size_t bad = 0;
+		size_t unchanged = 0;
+		for (size_t k = 0; k < r.out_len; k++)
+			expected[k] = k < MOCK_DELAY ? 0.0f : r.in[c][k - MOCK_DELAY];
+		for (size_t k = MOCK_DELAY; k < r.out_len; k++)
+			if (r.out[c][k] == expected[k])
+				unchanged++;
+		en_eq_process(&reference, c, expected, r.out_len);
+		for (size_t k = 0; k < r.out_len; k++)
+			if (r.out[c][k] != expected[k])
+				bad++;
+		CHECK(bad == 0, "channel %d: %d of %d samples differ from the equalized input", (int)c, (int)bad,
+		      (int)r.out_len);
+		CHECK(unchanged < r.out_len / 100, "channel %d: equalizer had no effect", (int)c);
+	}
+	free(expected);
+
+	/* Switched off while running: from then on the audio is only delayed again. */
+	stub_setting_eq_enabled = 0;
+	easynoise_filter.update(filter, NULL);
+	for (uint32_t p = 0; p < 300; p++)
+		run_packet(&r, filter, 1 + rnd(max_size));
+	for (size_t c = 0; c < r.channels; c++) {
+		size_t bad = 0;
+		for (size_t k = eq_len; k < r.out_len; k++)
+			if (r.out[c][k] != r.in[c][k - MOCK_DELAY])
+				bad++;
+		CHECK(bad == 0, "channel %d: %d samples still altered after switching the equalizer off", (int)c,
+		      (int)bad);
+	}
+	CHECK(r.out_len > eq_len, "no audio after switching the equalizer off");
+
+	/* Out-of-range and invalid values must be limited, not crash. */
+	stub_setting_eq_enabled = 1;
+	stub_setting_eq_bass = 1e9;
+	stub_setting_eq_low_mid = -1e9;
+	stub_setting_eq_presence = NAN;
+	stub_setting_eq_treble = INFINITY;
+	easynoise_filter.update(filter, NULL);
+	for (uint32_t p = 0; p < 100; p++)
+		run_packet(&r, filter, 480);
+	for (size_t c = 0; c < r.channels; c++) {
+		size_t invalid = 0;
+		for (size_t k = 0; k < r.out_len; k++)
+			if (!isfinite(r.out[c][k]) || fabsf(r.out[c][k]) > 64.0f)
+				invalid++;
+		CHECK(invalid == 0, "channel %d: %d invalid samples with extreme settings", (int)c, (int)invalid);
+	}
+
+	stub_setting_eq_enabled = 0;
+	stub_setting_eq_low_cut = 0;
+	stub_setting_eq_bass = 0.0;
+	stub_setting_eq_low_mid = 0.0;
+	stub_setting_eq_presence = 0.0;
+	stub_setting_eq_treble = 0.0;
+	CHECK(stub_error_logs == 0, "unexpected error log");
+
+	run_free(&r);
+	destroy_and_check_leaks(filter);
+}
+
 int main(void)
 {
 	test_exact("48 kHz stereo, 10 ms packets", 2, 3000, 480, 0);
@@ -526,6 +626,11 @@ int main(void)
 	test_setup_failure("unsupported channel layout with resampling", 44100, 7, NULL);
 	test_setup_failure("no channels", 48000, 0, NULL);
 	test_setup_failure("no sample rate", 0, 2, NULL);
+
+	test_equalizer("equalizer, stereo, random packets", 48000, 2, 2000);
+	test_equalizer("equalizer, stereo, small packets", 48000, 2, 64);
+	test_equalizer("equalizer, mono", 48000, 1, 1500);
+	test_equalizer("equalizer, 7.1", 48000, 8, 1500);
 
 	test_process_failure();
 	test_resample_failure();

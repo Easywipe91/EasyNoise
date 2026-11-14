@@ -61,6 +61,11 @@ jobs:
       - name: Install
         run: cmake --install build_x64 --prefix "${{ github.workspace }}/release" --config RelWithDebInfo
 
+      - name: Test equalizer
+        run: |
+          & build_x64/RelWithDebInfo/easynoise-eq-test.exe
+          if ($LASTEXITCODE -ne 0) { throw "Equalizer test failed with exit code $LASTEXITCODE" }
+
       # Runs the real DeepFilterNet model: noise suppression, settings,
       # delay, speed and - with the speech recordings that ship with the
       # DeepFilterNet sources - that speech is kept while noise is removed.

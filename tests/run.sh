@@ -25,8 +25,14 @@ $CC -std=gnu17 $WARNINGS $INCLUDES -fsyntax-only "$ROOT/src/plugin-main.c"
 # 2. Build the real filter with stand-ins for OBS and the engine, with the
 #    address and undefined behaviour sanitizers switched on.
 $CC -std=gnu17 -g -O1 $WARNINGS $INCLUDES -fsanitize=address,undefined -fno-sanitize-recover=all \
-	"$ROOT/src/easynoise-filter.c" "$OUT/plugin-support.c" \
+	"$ROOT/src/easynoise-filter.c" "$ROOT/src/easynoise-eq.c" "$OUT/plugin-support.c" \
 	"$HERE/mock_df.c" "$HERE/obs_stubs.c" "$HERE/test_filter.c" \
 	-lm -o "$OUT/test_filter"
 
 "$OUT/test_filter"
+
+# 3. The equalizer on its own: level changes per band and frequency.
+$CC -std=gnu17 -g -O1 $WARNINGS -fsanitize=address,undefined -fno-sanitize-recover=all \
+	"$ROOT/src/easynoise-eq.c" "$HERE/test_eq.c" -lm -o "$OUT/test_eq"
+
+"$OUT/test_eq"
