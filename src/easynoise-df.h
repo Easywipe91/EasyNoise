@@ -55,6 +55,11 @@ void en_df_set_atten_lim(en_df_t *st, float lim_db);
 /* Post filter strength, 0 disables the post filter. */
 void en_df_set_post_filter(en_df_t *st, float beta);
 
+/* Local SNR thresholds in dB that decide how much of the model runs for a
+ * frame: below min_db the frame counts as pure noise, above max_erb_db as
+ * clean (left untouched), above max_df_db only the first stage runs. */
+void en_df_set_thresholds(en_df_t *st, float min_db, float max_erb_db, float max_df_db);
+
 /* Processes one frame of en_df_hop_size() samples from input to output.
  * input and output must not overlap. Returns 0 on success; on failure the
  * contents of output are unspecified. */

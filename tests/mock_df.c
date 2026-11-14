@@ -25,6 +25,7 @@ int mock_df_live_instances = 0;
 float mock_df_last_atten = -1.0f;
 float mock_df_last_beta = -1.0f;
 long mock_df_frames_processed = 0;
+float mock_df_last_thresholds[3] = {0.0f, 0.0f, 0.0f};
 
 en_df_t *en_df_create(void)
 {
@@ -74,6 +75,14 @@ void en_df_set_post_filter(en_df_t *st, float beta)
 		return;
 	st->beta = beta;
 	mock_df_last_beta = beta;
+}
+
+void en_df_set_thresholds(en_df_t *st, float min_db, float max_erb_db, float max_df_db)
+{
+	(void)st;
+	mock_df_last_thresholds[0] = min_db;
+	mock_df_last_thresholds[1] = max_erb_db;
+	mock_df_last_thresholds[2] = max_df_db;
 }
 
 int32_t en_df_process(en_df_t *st, const float *input, float *output)

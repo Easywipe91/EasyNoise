@@ -15,6 +15,7 @@ extern int mock_df_live_instances;
 extern float mock_df_last_atten;
 extern float mock_df_last_beta;
 extern long mock_df_frames_processed;
+extern float mock_df_last_thresholds[3];
 
 /* obs_stubs.c */
 extern uint32_t stub_sample_rate;

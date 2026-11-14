@@ -122,6 +122,30 @@ pub unsafe extern "C" fn en_df_set_post_filter(st: *mut EnDf, beta: f32) {
     let _ = catch_unwind(AssertUnwindSafe(|| state.model.set_pf_beta(beta)));
 }
 
+/// Sets the local SNR thresholds (in dB) that decide how much of the model
+/// runs for a frame: below `min_db` the frame is treated as pure noise, above
+/// `max_erb_db` it is treated as clean and left alone, above `max_df_db` only
+/// the first stage runs.
+///
+/// # Safety
+/// `st` must be NULL or a valid instance pointer that is not used by another
+/// thread at the same time.
+#[no_mangle]
+pub unsafe extern "C" fn en_df_set_thresholds(
+    st: *mut EnDf,
+    min_db: f32,
+    max_erb_db: f32,
+    max_df_db: f32,
+) {
+    if st.is_null() || !min_db.is_finite() || !max_erb_db.is_finite() || !max_df_db.is_finite() {
+        return;
+    }
+    let model = &mut (*st).model;
+    model.min_db_thresh = min_db;
+    model.max_db_erb_thresh = max_erb_db;
+    model.max_db_df_thresh = max_df_db;
+}
+
 /// Processes exactly one frame of `en_df_hop_size()` samples.
 ///
 /// Returns 0 on success. On any failure a non-zero value is returned and the

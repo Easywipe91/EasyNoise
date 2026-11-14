@@ -188,7 +188,8 @@ static double si_sdr(const float *estimate, const float *target, size_t n)
 
 /* Real speech with real noise: the result must be much closer to the clean
  * recording than the noisy input is, i.e. speech is kept and noise removed. */
-static void speech_test(const char *noisy_path, const char *clean_path)
+static void speech_test(const char *noisy_path, const char *clean_path, const char *label, const float *thresholds,
+			int enforce)
 {
 	size_t noisy_frames = 0;
 	size_t clean_frames = 0;
@@ -210,6 +211,9 @@ static void speech_test(const char *noisy_path, const char *clean_path)
 
 	en_df_t *st = en_df_create();
 	CHECK(st != NULL, "could not create a second engine");
+	if (thresholds)
+		en_df_set_thresholds(st, thresholds[0], thresholds[1], thresholds[2]);
+	printf("engine: --- speech recording, %s ---\n", label);
 	if (st && noisy_frames == clean_frames && noisy_frames > 48000 * 4) {
 		const size_t hop = en_df_hop_size(st);
 		const size_t delay = en_df_delay_samples(st);
@@ -266,6 +270,24 @@ static void speech_test(const char *noisy_path, const char *clean_path)
 			printf("engine: %d pause frames reduced by %.1f dB, %d speech frames changed by %.1f dB\n",
 			       (int)pauses, 10.0 * log10((pause_in + 1e-30) / (pause_out + 1e-30)), (int)speeches,
 			       -10.0 * log10((speech_in + 1e-30) / (speech_out + 1e-30)));
+		}
+
+		for (size_t sec = 0; (sec + 1) * 48000 + delay <= total; sec++) {
+			printf("engine:   second %2d: before %5.1f dB, after %5.1f dB, level %5.1f dB\n", (int)sec,
+			       si_sdr(noisy + sec * 48000, clean + sec * 48000, 48000),
+			       si_sdr(enhanced + sec * 48000 + delay, clean + sec * 48000, 48000),
+			       10.0 * log10(energy(enhanced + sec * 48000 + delay, 48000) /
+					    (energy(noisy + sec * 48000, 48000) + 1e-30) +
+					    1e-30));
+		}
+
+		if (!enforce) {
+			printf("engine: quality before %.1f dB, after %.1f dB (SI-SDR), not enforced\n", before, after);
+			free(enhanced);
+			en_df_free(st);
+			free(noisy);
+			free(clean);
+			return;
 		}
 
 		printf("engine: speech recording, quality before %.1f dB, after %.1f dB (SI-SDR), "
@@ -398,8 +420,11 @@ int main(int argc, char **argv)
 	en_df_free(st);
 
 	/* 6. Real speech, if recordings were supplied. */
-	if (argc >= 3)
-		speech_test(argv[1], argv[2]);
+	if (argc >= 3) {
+		const float cli_thresholds[3] = {-15.0f, 35.0f, 35.0f};
+		speech_test(argv[1], argv[2], "thresholds -15/35/35", cli_thresholds, 0);
+		speech_test(argv[1], argv[2], "default thresholds", NULL, 1);
+	}
 	else
 		printf("engine: no recordings given, speech test skipped\n");
 
