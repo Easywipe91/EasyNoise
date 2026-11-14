@@ -1,6 +1,12 @@
 # EasyNoise
 
-KI-Rauschunterdrückung als Audiofilter für OBS Studio. Der Filter entfernt
+KI-Rauschunterdrückung für das Mikrofon, in zwei Varianten:
+
+- **OBS-Filter** (Plugin) für den Ton in OBS Studio
+- **EasyNoise.exe** (Windows-Programm) für alles andere: Discord, Spiele,
+  Teams, Browser ... (siehe [Außerhalb von OBS](#außerhalb-von-obs-easynoiseexe))
+
+Der Filter entfernt
 Hintergrundgeräusche wie Tastatur, Lüfter oder Straßenlärm aus dem
 Mikrofonsignal und nutzt dafür das neuronale Netz
 [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet).
@@ -78,6 +84,52 @@ OBS-Filter „Limiter" setzen.
   durchgereicht. Der Grund steht dann in der OBS-Logdatei
   (Hilfe → Logdateien), die Zeilen beginnen mit `[easynoise]`.
 
+## Außerhalb von OBS: EasyNoise.exe
+
+Ein kleines Programm mit Tray-Symbol, das das Mikrofon mit demselben
+KI-Filter und Equalizer reinigt und das Ergebnis an ein Ausgabegerät schickt.
+Andere Programme wählen dann dieses Gerät als Mikrofon.
+
+**Wichtig:** Windows kennt kein Mikrofon, in das ein Programm hineinschreiben
+kann. Dafür braucht es einmalig ein *virtuelles Audiokabel* (ein vom Hersteller
+signierter Treiber). EasyNoise kann so einen Treiber nicht selbst mitbringen,
+weil Windows nur von Microsoft freigegebene Treiber lädt. Die EXE selbst braucht
+keine Installation und keine Zusatzpakete; sie funktioniert mit jedem
+virtuellen Kabel, das ein Wiedergabegerät („Cable Input“) und ein Mikrofon
+(„Cable Output“) mitbringt.
+
+### Einrichtung
+
+1. Auf GitHub unter **Actions** im neuesten erfolgreichen Lauf das Artifact
+   `easynoise-app-windows-x64` herunterladen, entpacken und `EasyNoise.exe`
+   starten (Ablageort egal).
+2. **Mikrofon** wählen (zum Beispiel die Steinberg-Schnittstelle). Bei
+   Geräten mit mehreren Eingängen unter **Mikrofon-Kanal** den Eingang wählen,
+   an dem das Mikrofon steckt; die Pegelanzeige zeigt, ob dort etwas ankommt.
+3. Als **Ausgabe** das Wiedergabegerät des virtuellen Kabels wählen. Nicht die
+   Lautsprecher, sonst hörst du dich selbst.
+4. In Discord (oder dem anderen Programm) als Mikrofon das Gegenstück des
+   Kabels wählen („Cable Output“). Discords eigene Rauschunterdrückung dort
+   ausschalten.
+
+Das Fenster lässt sich schließen, das Programm läuft im Tray weiter (Rechtsklick
+auf das Symbol: Öffnen, Rauschunterdrückung an/aus, Beenden). Mit „Mit Windows
+starten“ startet es im Hintergrund. Einstellungen und eine Logdatei
+(`easynoise.log`, bei Problemen hilfreich) liegen in `%APPDATA%\EasyNoise`.
+
+### Gut zu wissen
+
+- Die Verzögerung liegt bei etwa 80 bis 100 ms (30 ms KI-Filter plus
+  Puffer für einen ruhigen Ton), im Gespräch nicht störend.
+- Mikrofon und Ausgabegerät laufen mit eigenen Uhren. EasyNoise gleicht die
+  winzige Abweichung unhörbar aus, so dass es auch bei langem Betrieb nicht
+  knackt.
+- Läuft ein Gerät nicht (abgesteckt, von einem anderen Programm exklusiv
+  belegt), steht der Grund unten im Fenster, und es wird alle paar Sekunden
+  neu versucht.
+- Das Programm ist nicht signiert; Windows SmartScreen kann beim ersten Start
+  warnen („Weitere Informationen“ → „Trotzdem ausführen“).
+
 ## Selbst bauen
 
 Der Build läuft automatisch über GitHub Actions bei jedem Push auf `main`
@@ -95,6 +147,7 @@ cmake --install build_x64 --prefix release --config RelWithDebInfo
 | Pfad | Inhalt |
 | --- | --- |
 | `src/easynoise-filter.c` | Der OBS-Filter: Pufferung, Abtastratenwandlung, Einstellungen |
+| `app/` | EasyNoise.exe: Audiokette (`en_core.c`), Windows-Audio (`audio_win.c`), Oberfläche (`main_win.c`), Selbsttest |
 | `src/easynoise-eq.c` | Der Stimm-Equalizer |
 | `src/plugin-main.c` | Anmeldung des Plugins bei OBS |
 | `deepfilter/` | Rust-Bibliothek, die DeepFilterNet über eine kleine C-Schnittstelle bereitstellt |
@@ -103,7 +156,7 @@ cmake --install build_x64 --prefix release --config RelWithDebInfo
 
 ### Tests
 
-Bei jedem Build auf GitHub laufen zwei Testprogramme unter Windows mit:
+Bei jedem Build auf GitHub laufen mehrere Testprogramme unter Windows mit:
 
 - `easynoise-engine-test` prüft das echte DeepFilterNet-Modell: Rauschen wird
   entfernt, Sprache bleibt erhalten (gemessen an einer Sprachaufnahme mit und
@@ -115,12 +168,17 @@ Bei jedem Build auf GitHub laufen zwei Testprogramme unter Windows mit:
 
 - `easynoise-eq-test` prüft, dass jeder Equalizer-Regler den Pegel bei den
   richtigen Frequenzen um den eingestellten Wert ändert.
+- `EasyNoise.exe --selftest` schickt Rauschen und einen sprachähnlichen Ton
+  durch die ganze Audiokette der EXE mit dem echten Modell, prüft Pufferung,
+  Uhrenabweichung, Ein/Aus und Equalizer und braucht kein Audiogerät. Außerdem
+  prüft der Build, dass die EXE ohne Visual-C++-Laufzeit auskommt.
 
-Zusätzlich gibt es einen Test der Pufferlogik, der ohne Windows auskommt. Er
-baut den echten Filter gegen die OBS-Header und ersetzt DeepFilterNet durch
+Zusätzlich gibt es Tests der Pufferlogik, die ohne Windows auskommen. Sie
+bauen den echten Filter gegen die OBS-Header und ersetzt DeepFilterNet durch
 eine reine Verzögerung. So lässt sich exakt prüfen, dass kein Sample verloren
 geht, doppelt vorkommt oder an der falschen Stelle landet und dass Paketgrößen
-und Zeitstempel stimmen.
+und Zeitstempel stimmen. Dasselbe gilt für die Audiokette der EXE, zusätzlich
+mit abweichenden Uhren von Mikrofon und Ausgabe.
 
 ```
 tests/run.sh /pfad/zu/obs-studio

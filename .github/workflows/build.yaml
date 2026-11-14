@@ -144,6 +144,52 @@ jobs:
           if (Test-Path $devices) { Get-Content $devices } else { Write-Host 'no device report written' }
           if ($process.ExitCode -ne 0) { throw "Device listing failed with exit code $($process.ExitCode)" }
 
+      # Starts the window for real (there is no sound device on the runner, so
+      # it just shows the setup state) and takes a picture of it.
+      - name: Screenshot of the app
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class Win {
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+          }
+          "@
+          $exe = (Resolve-Path 'build_x64/RelWithDebInfo/EasyNoise.exe').Path
+          $process = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 6
+          $process.Refresh()
+          Write-Host "window handle: $($process.MainWindowHandle), title: $($process.MainWindowTitle), responding: $($process.Responding)"
+          if ($process.HasExited) { throw "EasyNoise.exe exited with code $($process.ExitCode)" }
+          [Win]::SetForegroundWindow($process.MainWindowHandle) | Out-Null
+          Start-Sleep -Seconds 1
+          $rect = New-Object Win+RECT
+          [Win]::GetWindowRect($process.MainWindowHandle, [ref]$rect) | Out-Null
+          Write-Host "window rect: $($rect.Left),$($rect.Top) - $($rect.Right),$($rect.Bottom)"
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bitmap = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+          $graphics.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          New-Item -ItemType Directory -Force -Path screenshot | Out-Null
+          $bitmap.Save((Join-Path (Get-Location) 'screenshot/app-window.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+          $graphics.Dispose(); $bitmap.Dispose()
+          Stop-Process -Id $process.Id -Force
+          $log = Join-Path $env:APPDATA 'EasyNoise/easynoise.log'
+          if (Test-Path $log) { Get-Content $log }
+
+      - name: Upload screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-screenshot
+          path: screenshot
+          if-no-files-found: ignore
+
       - name: Check package contents
         run: |
           $ErrorActionPreference = 'Stop'
