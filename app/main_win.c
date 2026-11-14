@@ -511,8 +511,8 @@ static void create_controls(void)
 				   240, ID_OUT_COMBO);
 	y += 52;
 
-	make_label(TR("Mikrofon-Kanal:", "Microphone channel:"), left, y + 4, 110, 18);
-	A.channel_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left + 112, y, 170,
+	make_label(TR("Mikrofon-Kanal:", "Microphone channel:"), left, y + 4, 134, 18);
+	A.channel_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left + 138, y, 144,
 				       200, ID_CHANNEL_COMBO);
 	make_control(L"BUTTON", TR("Geräte neu laden", "Reload devices"), BS_PUSHBUTTON | WS_TABSTOP, left + 296, y - 1,
 		     width - 296, 26, ID_REFRESH);
