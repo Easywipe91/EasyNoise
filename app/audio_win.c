@@ -34,6 +34,14 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "audio_win.h"
 #include "log.h"
 
+/* The ids of the audio interfaces, spelled out here: the Windows headers only
+ * declare them, and not every build setup has a library that defines them. */
+static const GUID EN_CLSID_MMDeviceEnumerator = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
+static const GUID EN_IID_IMMDeviceEnumerator = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
+static const GUID EN_IID_IAudioClient = {0x1CB9AD4C, 0xDBFA, 0x4C32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
+static const GUID EN_IID_IAudioCaptureClient = {0xC8ADBD64, 0xE71E, 0x48A0, {0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17}};
+static const GUID EN_IID_IAudioRenderClient = {0xF294ACFC, 0x3146, 0x4483, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
+
 /* ------------------------------------------------------------------------- */
 /* Devices                                                                   */
 /* ------------------------------------------------------------------------- */
@@ -56,7 +64,7 @@ BOOL en_list_devices(BOOL capture, struct en_device_list *list)
 
 	memset(list, 0, sizeof(*list));
 
-	HRESULT hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator,
+	HRESULT hr = CoCreateInstance(&EN_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &EN_IID_IMMDeviceEnumerator,
 				      (void **)&enumerator);
 	if (FAILED(hr)) {
 		en_log(L"CoCreateInstance(MMDeviceEnumerator) failed: 0x%08X", (unsigned)hr);
@@ -130,11 +138,11 @@ UINT en_device_channels(const WCHAR *id, BOOL capture)
 	WAVEFORMATEX *mix = NULL;
 	UINT channels = 0;
 
-	if (FAILED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator,
+	if (FAILED(CoCreateInstance(&EN_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &EN_IID_IMMDeviceEnumerator,
 				    (void **)&enumerator)))
 		return 0;
 	if (SUCCEEDED(IMMDeviceEnumerator_GetDevice(enumerator, id, &device)) && device) {
-		if (SUCCEEDED(IMMDevice_Activate(device, &IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&client)) &&
+		if (SUCCEEDED(IMMDevice_Activate(device, &EN_IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&client)) &&
 		    client) {
 			if (SUCCEEDED(IAudioClient_GetMixFormat(client, &mix)) && mix) {
 				channels = mix->nChannels;
@@ -255,7 +263,7 @@ static BOOL stream_open(struct en_engine *e, struct stream *s, const WCHAR *id, 
 
 	memset(s, 0, sizeof(*s));
 
-	hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator,
+	hr = CoCreateInstance(&EN_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &EN_IID_IMMDeviceEnumerator,
 			      (void **)&s->enumerator);
 	if (FAILED(hr)) {
 		engine_fail(e, L"Audiosystem", hr);
@@ -266,7 +274,7 @@ static BOOL stream_open(struct en_engine *e, struct stream *s, const WCHAR *id, 
 		engine_fail(e, what, hr);
 		return FALSE;
 	}
-	hr = IMMDevice_Activate(s->device, &IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&s->client);
+	hr = IMMDevice_Activate(s->device, &EN_IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&s->client);
 	if (FAILED(hr)) {
 		engine_fail(e, what, hr);
 		return FALSE;
@@ -338,7 +346,7 @@ static DWORD WINAPI capture_proc(LPVOID param)
 	if (!stream_open(e, &s, e->input_id, (DWORD)en_core_sample_rate(e->core), L"Mikrofon"))
 		goto done;
 
-	hr = IAudioClient_GetService(s.client, &IID_IAudioCaptureClient, (void **)&capture);
+	hr = IAudioClient_GetService(s.client, &EN_IID_IAudioCaptureClient, (void **)&capture);
 	if (FAILED(hr)) {
 		engine_fail(e, L"Mikrofon", hr);
 		goto done;
@@ -465,7 +473,7 @@ static DWORD WINAPI render_proc(LPVOID param)
 	if (!stream_open(e, &s, e->output_id, (DWORD)en_core_sample_rate(e->core), L"Ausgabegerät"))
 		goto done;
 
-	hr = IAudioClient_GetService(s.client, &IID_IAudioRenderClient, (void **)&render);
+	hr = IAudioClient_GetService(s.client, &EN_IID_IAudioRenderClient, (void **)&render);
 	if (FAILED(hr)) {
 		engine_fail(e, L"Ausgabegerät", hr);
 		goto done;
