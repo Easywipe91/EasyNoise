@@ -99,6 +99,11 @@ weil Windows nur von Microsoft freigegebene Treiber lädt.
   installiert ist): Tasten für *Stummschalten*, *Push-to-Talk*,
   *Rauschfilter* und *Nächstes Preset*, mit eigenen Symbolen, die den
   aktuellen Zustand zeigen. Läuft EasyNoise nicht, startet die Taste es.
+  Das Plugin steckt in der EXE: EasyNoise installiert es selbst und hält es
+  nach Updates aktuell (abschaltbar).
+- **Schneller Autostart:** „Mit Windows starten“ nutzt eine Aufgabe der
+  Windows-Aufgabenplanung (ohne Administratorrechte) und startet dadurch
+  gleich beim Anmelden statt verzögert.
 - **Updates direkt aus der App:** sucht beim Start und alle 12 Stunden nach
   einer neuen Version (abschaltbar) oder per Knopf. Das Update wird per
   SHA-256 geprüft; läuft eine neue Version dreimal nicht stabil an, geht
@@ -200,7 +205,12 @@ ship such a driver because Windows only loads drivers approved by Microsoft.
 - **Stream Deck plugin** (optional in the installer when the Stream Deck
   software is installed): keys for *Mute*, *Push-to-Talk*, *Noise filter* and
   *Next preset*, with icons that show the current state. If EasyNoise is not
-  running, pressing a key starts it.
+  running, pressing a key starts it. The plugin is built into the exe:
+  EasyNoise installs it itself and keeps it up to date after updates (can be
+  turned off).
+- **Fast autostart:** "Start with Windows" uses a Task Scheduler task (no
+  administrator rights) and therefore starts right at sign-in instead of
+  delayed.
 - **In-app updates:** checks on start and every 12 hours (can be turned off)
   or on demand. Updates are verified with SHA-256; if a new version fails to
   start three times, EasyNoise rolls back automatically.

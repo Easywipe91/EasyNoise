@@ -167,8 +167,45 @@ jobs:
             if ($text -match $dll) { throw "EasyNoiseDeck.exe depends on $dll" }
           }
 
+          # The plugin built into EasyNoise.exe is copied into Stream Deck.
+          $version = (Get-Content buildspec.json -Raw | ConvertFrom-Json).version
+          $sd = Join-Path $env:APPDATA 'Elgato\StreamDeck'
+          $r = Start-Process -FilePath $exe -ArgumentList '--install-streamdeck' -Wait -PassThru
+          if ($r.ExitCode -ne 2) { throw "without Stream Deck: exit code $($r.ExitCode), expected 2" }
+          New-Item -ItemType Directory -Force -Path $sd | Out-Null
+          $r = Start-Process -FilePath $exe -ArgumentList '--install-streamdeck' -Wait -PassThru
+          if ($r.ExitCode -ne 0) { throw "--install-streamdeck failed with exit code $($r.ExitCode)" }
+          $pluginDir = Join-Path $sd 'Plugins\com.easywipe91.easynoise.sdPlugin'
+          Get-ChildItem -Recurse $pluginDir | ForEach-Object { Write-Host "  $($_.FullName.Substring($pluginDir.Length)) $($_.Length)" }
+          $manifest = Get-Content (Join-Path $pluginDir 'manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.Version -ne "$version.0") { throw "manifest version $($manifest.Version)" }
+          if ($manifest.CodePath -ne 'EasyNoiseDeck.exe') { throw 'wrong CodePath' }
+          if ((Get-FileHash (Join-Path $pluginDir 'EasyNoiseDeck.exe')).Hash -ne (Get-FileHash $deck).Hash) { throw 'plugin exe differs' }
+          foreach ($a in $manifest.Actions) {
+            foreach ($img in @($a.Icon) + @($a.States | ForEach-Object { $_.Image })) {
+              foreach ($suffix in @('.png', '@2x.png')) {
+                if (-not (Test-Path (Join-Path $pluginDir ($img + $suffix)))) { throw "missing image $img$suffix" }
+              }
+            }
+          }
+          foreach ($img in @($manifest.Icon, $manifest.CategoryIcon)) {
+            if (-not (Test-Path (Join-Path $pluginDir ($img + '.png')))) { throw "missing image $img" }
+          }
+
+          # Fast autostart: a scheduled task instead of the Run entry.
+          $ini = Join-Path $env:APPDATA 'EasyNoise\settings.ini'
+          New-Item -ItemType Directory -Force -Path (Split-Path $ini) | Out-Null
+          Add-Content -Path $ini -Value "[app]`r`nautostart=1"
           $app = Start-Process -FilePath $exe -ArgumentList '--tray' -PassThru
           Start-Sleep -Seconds 6
+          $task = schtasks /Query /TN 'EasyNoise Autostart' /XML
+          if ($LASTEXITCODE -ne 0) { throw 'autostart task was not created' }
+          $taskText = $task -join "`n"
+          if ($taskText -notmatch [regex]::Escape($exe)) { throw 'autostart task points elsewhere' }
+          if ($taskText -notmatch 'LogonTrigger') { throw 'autostart task has no logon trigger' }
+          if ($taskText -notmatch 'LeastPrivilege') { throw 'autostart task would run elevated' }
+          Write-Host 'autostart task OK'
+          schtasks /Delete /TN 'EasyNoise Autostart' /F | Out-Null
           # [NullString]: PowerShell would turn $null into an empty title.
           $h = [U]::FindWindow('EasyNoiseWindow', [NullString]::Value)
           if ($h -eq [IntPtr]::Zero) {
@@ -351,16 +388,7 @@ jobs:
           $exe = Join-Path $root 'build_x64\RelWithDebInfo\EasyNoise.exe'
           if (-not (Test-Path $exe)) { throw "EasyNoise.exe not found: $exe" }
 
-          # Stream Deck plugin folder: images, manifest (with this version), exe.
-          $deck = Join-Path $root 'out\deck\com.easywipe91.easynoise.sdPlugin'
-          New-Item -ItemType Directory -Force -Path $deck | Out-Null
-          Copy-Item -Recurse -Force streamdeck/com.easywipe91.easynoise.sdPlugin/* $deck
-          Copy-Item build_x64/RelWithDebInfo/EasyNoiseDeck.exe $deck
-          $manifest = Join-Path $deck 'manifest.json'
-          (Get-Content $manifest -Raw) -replace '"Version": "[^"]*"', "`"Version`": `"$version.0`"" | Set-Content -Encoding utf8NoBOM $manifest
-          Get-Content $manifest -Raw | ConvertFrom-Json | Out-Null
-
-          & $iscc "/DMyVersion=$version" "/DSourceExe=$exe" "/DDeckDir=$deck" "/DOutDir=$(Join-Path $root 'out')" (Join-Path $root 'installer\EasyNoise.iss')
+          & $iscc "/DMyVersion=$version" "/DSourceExe=$exe" "/DOutDir=$(Join-Path $root 'out')" (Join-Path $root 'installer\EasyNoise.iss')
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
           Copy-Item build_x64/RelWithDebInfo/EasyNoise.exe out/EasyNoise.exe
           (Get-FileHash out/EasyNoise.exe -Algorithm SHA256).Hash.ToLower() | Out-File -Encoding ascii -NoNewline out/EasyNoise.exe.sha256

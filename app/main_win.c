@@ -36,6 +36,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <string.h>
 
 #include "audio_win.h"
+#include "deck_install.h"
 #include "en_core.h"
 #include "log.h"
 #include "selftest.h"
@@ -59,6 +60,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
  * keep the numbers. */
 #define WM_APP_REMOTE (WM_APP + 7)
 #define WM_APP_RENDERED (WM_APP + 8)
+#define WM_APP_BG_DONE (WM_APP + 9)
 
 #define TIMER_TICK 1
 #define TIMER_SAVE 2
@@ -119,6 +121,7 @@ enum {
 	ID_TEST_FILTERED,
 	ID_TEST_STOP,
 	ID_AUTO_UPDATE,
+	ID_DECK_AUTO,
 	ID_UPDATE_BUTTON,
 	ID_VERSION,
 	ID_STATUS,
@@ -188,6 +191,7 @@ struct settings {
 	int hotkey; /* HOTKEY control value: low byte key, high byte HOTKEYF_* */
 	BOOL autostart;
 	BOOL auto_update;
+	BOOL deck_auto; /* install / update the Stream Deck plugin by itself */
 };
 
 static void sound_defaults(struct sound *s)
@@ -219,6 +223,7 @@ static void settings_defaults(struct settings *s)
 	s->hotkey = 0;
 	s->autostart = FALSE;
 	s->auto_update = TRUE;
+	s->deck_auto = TRUE;
 }
 
 static int clamp_int(int v, int lo, int hi)
@@ -312,6 +317,7 @@ static void settings_load(struct settings *s)
 	s->hotkey = clamp_int((int)GetPrivateProfileIntW(L"hotkey", L"key", s->hotkey, path), 0, 0xFFFF);
 	s->autostart = GetPrivateProfileIntW(L"app", L"autostart", s->autostart, path) != 0;
 	s->auto_update = GetPrivateProfileIntW(L"app", L"auto_update", s->auto_update, path) != 0;
+	s->deck_auto = GetPrivateProfileIntW(L"app", L"streamdeck_auto", s->deck_auto, path) != 0;
 }
 
 static void settings_save(const struct settings *s)
@@ -328,9 +334,138 @@ static void settings_save(const struct settings *s)
 	ini_write_int(L"hotkey", L"key", s->hotkey, path);
 	ini_write_int(L"app", L"autostart", s->autostart, path);
 	ini_write_int(L"app", L"auto_update", s->auto_update, path);
+	ini_write_int(L"app", L"streamdeck_auto", s->deck_auto, path);
 }
 
-static void autostart_apply(BOOL on)
+/* ------------------------------------------------------------------------- */
+/* Autostart                                                                 */
+/* ------------------------------------------------------------------------- */
+
+/* A task in the Windows task scheduler starts EasyNoise right at sign-in;
+ * entries in the "Run" key are started noticeably later by Windows. Normal
+ * rights, no administrator needed. The Run key stays as fallback. */
+#define TASK_NAME L"EasyNoise Autostart"
+
+/* Runs schtasks.exe hidden; returns its exit code (-1 if it did not run). */
+static int run_schtasks(const WCHAR *args)
+{
+	WCHAR sys[MAX_PATH];
+	if (!GetSystemDirectoryW(sys, MAX_PATH))
+		return -1;
+	WCHAR cmd[2048];
+	swprintf_s(cmd, 2048, L"\"%ls\\schtasks.exe\" %ls", sys, args);
+	STARTUPINFOW si;
+	PROCESS_INFORMATION pi;
+	memset(&si, 0, sizeof(si));
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
+		return -1;
+	DWORD code = (DWORD)-1;
+	if (WaitForSingleObject(pi.hProcess, 15000) == WAIT_OBJECT_0)
+		GetExitCodeProcess(pi.hProcess, &code);
+	else
+		TerminateProcess(pi.hProcess, 1);
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	return (int)code;
+}
+
+static void xml_escape(const WCHAR *in, WCHAR *out, size_t chars)
+{
+	size_t n = 0;
+	out[0] = 0;
+	for (; *in; in++) {
+		const WCHAR *piece = NULL;
+		WCHAR one[2] = {*in, 0};
+		switch (*in) {
+		case L'&':
+			piece = L"&amp;";
+			break;
+		case L'<':
+			piece = L"&lt;";
+			break;
+		case L'>':
+			piece = L"&gt;";
+			break;
+		case L'"':
+			piece = L"&quot;";
+			break;
+		default:
+			piece = one;
+			break;
+		}
+		size_t l = wcslen(piece);
+		if (n + l + 1 >= chars)
+			break;
+		wcscpy_s(out + n, chars - n, piece);
+		n += l;
+	}
+}
+
+static BOOL autostart_task_create(void)
+{
+	WCHAR exe[MAX_PATH], user_domain[128] = L"", user_name[128] = L"";
+	DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+	if (n == 0 || n >= MAX_PATH)
+		return FALSE;
+	GetEnvironmentVariableW(L"USERDOMAIN", user_domain, 128);
+	if (!GetEnvironmentVariableW(L"USERNAME", user_name, 128))
+		return FALSE;
+	WCHAR user[260], user_xml[600], exe_xml[MAX_PATH * 6];
+	if (user_domain[0])
+		swprintf_s(user, 260, L"%ls\\%ls", user_domain, user_name);
+	else
+		wcscpy_s(user, 260, user_name);
+	xml_escape(user, user_xml, 600);
+	xml_escape(exe, exe_xml, MAX_PATH * 6);
+
+	WCHAR *xml = malloc(8192 * sizeof(WCHAR));
+	if (!xml)
+		return FALSE;
+	swprintf_s(xml, 8192,
+		   L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
+		   L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
+		   L"  <RegistrationInfo><Description>Starts EasyNoise when you sign in.</Description></RegistrationInfo>\r\n"
+		   L"  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>%ls</UserId></LogonTrigger></Triggers>\r\n"
+		   L"  <Principals><Principal id=\"Author\"><UserId>%ls</UserId><LogonType>InteractiveToken</LogonType>"
+		   L"<RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n"
+		   L"  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
+		   L"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+		   L"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate>"
+		   L"<StartWhenAvailable>false</StartWhenAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"
+		   L"<Priority>4</Priority><Enabled>true</Enabled></Settings>\r\n"
+		   L"  <Actions Context=\"Author\"><Exec><Command>%ls</Command><Arguments>--tray</Arguments></Exec></Actions>\r\n"
+		   L"</Task>\r\n",
+		   user_xml, user_xml, exe_xml);
+
+	/* schtasks reads the task definition from a UTF-16 file. */
+	WCHAR path[MAX_PATH];
+	swprintf_s(path, MAX_PATH, L"%ls\\autostart-task.xml", en_data_dir());
+	BOOL ok = FALSE;
+	HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f != INVALID_HANDLE_VALUE) {
+		const WCHAR bom = 0xFEFF;
+		DWORD w = 0;
+		ok = WriteFile(f, &bom, sizeof(bom), &w, NULL) &&
+		     WriteFile(f, xml, (DWORD)(wcslen(xml) * sizeof(WCHAR)), &w, NULL);
+		CloseHandle(f);
+	}
+	free(xml);
+	if (ok) {
+		WCHAR args[MAX_PATH + 64];
+		swprintf_s(args, MAX_PATH + 64, L"/Create /TN \"" TASK_NAME L"\" /XML \"%ls\" /F", path);
+		int code = run_schtasks(args);
+		ok = code == 0;
+		if (!ok)
+			en_log(L"autostart task could not be created (schtasks %d)", code);
+	}
+	DeleteFileW(path);
+	return ok;
+}
+
+static void run_key_set(BOOL on)
 {
 	HKEY key;
 	if (RegCreateKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL) != ERROR_SUCCESS)
@@ -348,6 +483,38 @@ static void autostart_apply(BOOL on)
 		RegDeleteValueW(key, APP_NAME);
 	}
 	RegCloseKey(key);
+}
+
+static BOOL run_key_exists(void)
+{
+	return RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, APP_NAME, RRF_RT_REG_SZ, NULL, NULL, NULL) == ERROR_SUCCESS;
+}
+
+static BOOL autostart_task_exists(void)
+{
+	return run_schtasks(L"/Query /TN \"" TASK_NAME L"\"") == 0;
+}
+
+/* Switches the autostart on (task, or the Run key if the task is not
+ * possible) or off (both). Returns TRUE if the fast task is used. Takes a
+ * moment (schtasks): call it off the window thread. */
+static BOOL autostart_apply(BOOL on)
+{
+	if (on) {
+		if (autostart_task_create()) {
+			run_key_set(FALSE);
+			en_log(L"autostart: scheduled task");
+			return TRUE;
+		}
+		run_key_set(TRUE);
+		en_log(L"autostart: Run key (fallback)");
+		return FALSE;
+	}
+	if (autostart_task_exists())
+		run_schtasks(L"/Delete /TN \"" TASK_NAME L"\" /F");
+	run_key_set(FALSE);
+	en_log(L"autostart: off");
+	return FALSE;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -404,7 +571,7 @@ static struct app {
 	size_t test_frames;
 	BOOL test_recording;
 	BOOL test_rendering;
-	HWND auto_update_check, version_label, update_button;
+	HWND auto_update_check, version_label, update_button, deck_check;
 
 	struct en_release available; /* newer release found by the last check */
 	BOOL has_available;
@@ -838,6 +1005,10 @@ static void create_controls(void)
 	y += 26;
 	A.auto_update_check = make_control(L"BUTTON", TR("Automatisch nach Updates suchen", "Check for updates automatically"),
 					   BS_AUTOCHECKBOX | WS_TABSTOP, left, y, width, 20, ID_AUTO_UPDATE);
+	y += 26;
+	A.deck_check = make_control(L"BUTTON", TR("Stream-Deck-Plugin automatisch installieren und aktuell halten",
+						  "Install the Stream Deck plugin and keep it up to date"),
+				    BS_AUTOCHECKBOX | WS_TABSTOP, left, y, width, 20, ID_DECK_AUTO);
 	y += 28;
 
 	WCHAR version_text[64];
@@ -900,6 +1071,7 @@ static void load_controls(void)
 
 	SendMessageW(A.autostart_check, BM_SETCHECK, A.cfg.autostart ? BST_CHECKED : BST_UNCHECKED, 0);
 	SendMessageW(A.auto_update_check, BM_SETCHECK, A.cfg.auto_update ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.deck_check, BM_SETCHECK, A.cfg.deck_auto ? BST_CHECKED : BST_UNCHECKED, 0);
 	enable_eq_controls();
 	enable_dyn_controls();
 	fill_preset_combo();
@@ -1752,8 +1924,16 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 	case ID_AUTOSTART:
 		if (code == BN_CLICKED) {
 			A.cfg.autostart = SendMessageW(A.autostart_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
-			autostart_apply(A.cfg.autostart);
+			start_bg_job(JOB_AUTOSTART, A.cfg.autostart, FALSE);
 			schedule_save();
+		}
+		break;
+	case ID_DECK_AUTO:
+		if (code == BN_CLICKED) {
+			A.cfg.deck_auto = SendMessageW(A.deck_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			schedule_save();
+			if (A.cfg.deck_auto)
+				start_bg_job(JOB_DECK, FALSE, TRUE);
 		}
 		break;
 	case ID_AUTO_UPDATE:
@@ -1819,6 +1999,89 @@ static void on_hscroll(LPARAM lparam)
 	schedule_save();
 }
 
+
+/* ------------------------------------------------------------------------- */
+/* Background jobs: autostart, Stream Deck plugin                            */
+/* ------------------------------------------------------------------------- */
+
+enum { JOB_STARTUP, JOB_AUTOSTART, JOB_DECK };
+
+struct bg_job {
+	int kind;
+	BOOL autostart;        /* in: wanted (JOB_AUTOSTART, JOB_STARTUP: as configured) */
+	BOOL deck;             /* in: also look after the Stream Deck plugin */
+	BOOL autostart_result; /* out: autostart is on */
+	BOOL autostart_fast;   /* out: by the scheduled task */
+	enum en_deck_result deck_result;
+	WCHAR deck_error[256];
+};
+
+static DWORD WINAPI bg_job_proc(LPVOID param)
+{
+	struct bg_job *job = param;
+	HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	if (job->kind == JOB_STARTUP) {
+		/* Also picks up the Run entry the installer writes, and moves an
+		 * older autostart over to the faster task. Keeps the task's path
+		 * current if EasyNoise was moved. */
+		BOOL on = job->autostart || run_key_exists();
+		if (!on)
+			on = autostart_task_exists();
+		if (on) {
+			job->autostart_fast = autostart_apply(TRUE);
+			job->autostart_result = TRUE;
+		}
+	} else if (job->kind == JOB_AUTOSTART) {
+		job->autostart_fast = autostart_apply(job->autostart);
+		job->autostart_result = job->autostart;
+	}
+	job->deck_result = EN_DECK_UP_TO_DATE;
+	if (job->deck)
+		job->deck_result = en_deck_install(FALSE, job->deck_error, ARRAYSIZE(job->deck_error));
+	if (SUCCEEDED(com))
+		CoUninitialize();
+	if (!PostMessageW(A.hwnd, WM_APP_BG_DONE, 0, (LPARAM)job))
+		free(job);
+	return 0;
+}
+
+static void start_bg_job(int kind, BOOL autostart, BOOL deck)
+{
+	struct bg_job *job = calloc(1, sizeof(*job));
+	if (!job)
+		return;
+	job->kind = kind;
+	job->autostart = autostart;
+	job->deck = deck;
+	HANDLE t = CreateThread(NULL, 0, bg_job_proc, job, 0, NULL);
+	if (t)
+		CloseHandle(t);
+	else
+		free(job);
+}
+
+static void tray_balloon(const WCHAR *title, const WCHAR *text);
+
+static void on_bg_done(struct bg_job *job)
+{
+	if (job->kind != JOB_DECK && job->autostart_result != A.cfg.autostart) {
+		A.cfg.autostart = job->autostart_result;
+		SendMessageW(A.autostart_check, BM_SETCHECK, A.cfg.autostart ? BST_CHECKED : BST_UNCHECKED, 0);
+		schedule_save();
+	}
+	if (job->deck_result == EN_DECK_INSTALLED) {
+		tray_balloon(L"EasyNoise", TR("Stream-Deck-Plugin installiert. Die EasyNoise-Tasten findest du in Stream Deck rechts in der Liste.",
+					      "Stream Deck plugin installed. The EasyNoise keys are in Stream Deck's action list."));
+		set_status(TR("Stream-Deck-Plugin installiert.", "Stream Deck plugin installed."));
+	} else if (job->deck_result == EN_DECK_FAILED) {
+		WCHAR text[400];
+		swprintf_s(text, 400, TR("Stream-Deck-Plugin: %ls", "Stream Deck plugin: %ls"), job->deck_error);
+		set_status(text);
+	} else if (job->deck_result == EN_DECK_NO_STREAMDECK && job->kind == JOB_DECK) {
+		set_status(TR("Die Stream-Deck-Software ist nicht installiert.", "The Stream Deck software is not installed."));
+	}
+	free(job);
+}
 
 /* ------------------------------------------------------------------------- */
 /* Updates                                                                   */
@@ -2112,6 +2375,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 		return 0;
 	case WM_APP_REMOTE:
 		return on_remote(wparam);
+	case WM_APP_BG_DONE:
+		on_bg_done((struct bg_job *)lparam);
+		return 0;
 	case WM_APP_RENDERED:
 		on_rendered((struct render_job *)lparam);
 		return 0;
@@ -2248,7 +2514,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 				A.updated_start = TRUE;
 			else if (wcsncmp(argv[i], L"--rolledback=", 13) == 0)
 				wcsncpy_s(A.rolled_back_from, 32, argv[i] + 13, _TRUNCATE);
-			else if (wcscmp(argv[i], L"--quit") == 0) {
+			else if (wcscmp(argv[i], L"--install-streamdeck") == 0) {
+				/* Used by the installer: always copies the plugin. */
+				en_log_open();
+				WCHAR error[256];
+				enum en_deck_result r = en_deck_install(TRUE, error, 256);
+				LocalFree(argv);
+				return r == EN_DECK_INSTALLED || r == EN_DECK_UP_TO_DATE ? 0 : (r == EN_DECK_NO_STREAMDECK ? 2 : 1);
+			} else if (wcscmp(argv[i], L"--quit") == 0) {
 				quit_running_instance();
 				LocalFree(argv);
 				return 0;
@@ -2362,6 +2635,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 	load_controls();
 	hotkey_apply();
 	register_path();
+	/* Autostart check/migration and the Stream Deck plugin, in the
+	 * background (they start other programs). */
+	start_bg_job(JOB_STARTUP, A.cfg.autostart, A.cfg.deck_auto);
 	set_status(TR("Lade KI-Modell ...", "Loading AI model ..."));
 	tray_update(NIM_ADD);
 	SetTimer(hwnd, TIMER_TICK, TICK_MS, NULL);
