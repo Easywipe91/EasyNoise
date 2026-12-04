@@ -190,7 +190,7 @@ jobs:
           $ctx = $listener.GetContextAsync()
           if (-not $ctx.Wait(10000)) { throw 'the plugin did not connect' }
           if (-not $ctx.Result.Request.IsWebSocketRequest) { throw 'not a WebSocket request' }
-          $accept = $ctx.Result.AcceptWebSocketAsync($null)
+          $accept = $ctx.Result.AcceptWebSocketAsync([NullString]::Value)
           $accept.Wait()
           $ws = $accept.Result.WebSocket
           $none = [System.Threading.CancellationToken]::None
