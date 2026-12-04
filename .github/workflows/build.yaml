@@ -201,9 +201,10 @@ jobs:
           $task = schtasks /Query /TN 'EasyNoise Autostart' /XML
           if ($LASTEXITCODE -ne 0) { throw 'autostart task was not created' }
           $taskText = $task -join "`n"
+          Write-Host $taskText
           if ($taskText -notmatch [regex]::Escape($exe)) { throw 'autostart task points elsewhere' }
           if ($taskText -notmatch 'LogonTrigger') { throw 'autostart task has no logon trigger' }
-          if ($taskText -notmatch 'LeastPrivilege') { throw 'autostart task would run elevated' }
+          if ($taskText -match 'HighestAvailable') { throw 'autostart task would run elevated' }
           Write-Host 'autostart task OK'
           schtasks /Delete /TN 'EasyNoise Autostart' /F | Out-Null
           # [NullString]: PowerShell would turn $null into an empty title.
