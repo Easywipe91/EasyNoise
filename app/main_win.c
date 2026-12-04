@@ -37,6 +37,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "en_core.h"
 #include "log.h"
 #include "selftest.h"
+#include "update_win.h"
+#include "version.h"
 
 #define APP_NAME L"EasyNoise"
 #define WINDOW_CLASS L"EasyNoiseWindow"
@@ -47,12 +49,20 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define WM_APP_TRAY (WM_APP + 1)
 #define WM_APP_CORE_READY (WM_APP + 2)
 #define WM_APP_SHOW (WM_APP + 3)
+#define WM_APP_QUIT (WM_APP + 4)
+#define WM_APP_UPDATE_CHECKED (WM_APP + 5)
+#define WM_APP_UPDATE_DOWNLOADED (WM_APP + 6)
 
 #define TIMER_TICK 1
 #define TIMER_SAVE 2
+#define TIMER_UPDATE_CHECK 3
+#define TIMER_HEALTHY 4
 #define TICK_MS 50
 #define SAVE_DELAY_MS 600
 #define RETRY_MS 3000
+#define FIRST_UPDATE_CHECK_MS 10000
+#define UPDATE_CHECK_INTERVAL_MS (12u * 60u * 60u * 1000u)
+#define HEALTHY_AFTER_MS 20000
 
 #define TRAY_ID 1
 
@@ -78,6 +88,9 @@ enum {
 	ID_METER_IN,
 	ID_METER_OUT,
 	ID_AUTOSTART,
+	ID_AUTO_UPDATE,
+	ID_UPDATE_BUTTON,
+	ID_VERSION,
 	ID_STATUS,
 	ID_EQ_GROUP,
 	ID_TRAY_OPEN = 200,
@@ -111,6 +124,7 @@ struct settings {
 	BOOL eq_low_cut;
 	int bass, low_mid, presence, treble;
 	BOOL autostart;
+	BOOL auto_update;
 };
 
 static void settings_defaults(struct settings *s)
@@ -127,6 +141,7 @@ static void settings_defaults(struct settings *s)
 	s->presence = 2;
 	s->treble = 1;
 	s->autostart = FALSE;
+	s->auto_update = TRUE;
 }
 
 static int clamp_int(int v, int lo, int hi)
@@ -158,6 +173,7 @@ static void settings_load(struct settings *s)
 	s->presence = clamp_int((int)GetPrivateProfileIntW(L"eq", L"presence", s->presence + 100, path) - 100, -EQ_RANGE, EQ_RANGE);
 	s->treble = clamp_int((int)GetPrivateProfileIntW(L"eq", L"treble", s->treble + 100, path) - 100, -EQ_RANGE, EQ_RANGE);
 	s->autostart = GetPrivateProfileIntW(L"app", L"autostart", s->autostart, path) != 0;
+	s->auto_update = GetPrivateProfileIntW(L"app", L"auto_update", s->auto_update, path) != 0;
 }
 
 static void ini_write_int(const WCHAR *section, const WCHAR *key, int value, const WCHAR *path)
@@ -187,6 +203,7 @@ static void settings_save(const struct settings *s)
 	ini_write_int(L"eq", L"presence", s->presence + 100, path);
 	ini_write_int(L"eq", L"treble", s->treble + 100, path);
 	ini_write_int(L"app", L"autostart", s->autostart, path);
+	ini_write_int(L"app", L"auto_update", s->auto_update, path);
 }
 
 static void autostart_apply(BOOL on)
@@ -244,6 +261,13 @@ static struct app {
 	HWND eq_slider[4], eq_value[4];
 	HWND meter_in, meter_out;
 	HWND autostart_check, status;
+	HWND auto_update_check, version_label, update_button;
+
+	struct en_release available; /* newer release found by the last check */
+	BOOL has_available;
+	BOOL update_busy;
+	BOOL updated_start;
+	WCHAR rolled_back_from[32];
 
 	float shown_in, shown_out;
 	WCHAR status_text[512];
@@ -568,6 +592,17 @@ static void create_controls(void)
 					 BS_AUTOCHECKBOX | WS_TABSTOP, left, y, width, 20, ID_AUTOSTART);
 	y += 28;
 
+	A.auto_update_check = make_control(L"BUTTON", TR("Automatisch nach Updates suchen", "Check for updates automatically"),
+					   BS_AUTOCHECKBOX | WS_TABSTOP, left, y, width, 20, ID_AUTO_UPDATE);
+	y += 28;
+
+	WCHAR version_text[64];
+	swprintf_s(version_text, 64, L"EasyNoise %ls", EN_VERSION_WSTRING);
+	A.version_label = make_label(version_text, left, y + 5, 240, 18);
+	A.update_button = make_control(L"BUTTON", TR("Nach Updates suchen", "Check for updates"), BS_PUSHBUTTON | WS_TABSTOP,
+				       left + 250, y, width - 250, 26, ID_UPDATE_BUTTON);
+	y += 38;
+
 	A.status = make_control(L"STATIC", L"", SS_LEFT, left, y, width, 36, ID_STATUS);
 
 	SendMessageW(A.meter_in, PBM_SETRANGE32, 0, 100);
@@ -599,6 +634,7 @@ static void load_controls(void)
 		show_eq_text(i);
 	}
 	SendMessageW(A.autostart_check, BM_SETCHECK, A.cfg.autostart ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.auto_update_check, BM_SETCHECK, A.cfg.auto_update ? BST_CHECKED : BST_UNCHECKED, 0);
 	enable_eq_controls();
 }
 
@@ -825,6 +861,20 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 			schedule_save();
 		}
 		break;
+	case ID_AUTO_UPDATE:
+		if (code == BN_CLICKED) {
+			A.cfg.auto_update = SendMessageW(A.auto_update_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			schedule_save();
+		}
+		break;
+	case ID_UPDATE_BUTTON:
+		if (code == BN_CLICKED) {
+			if (A.has_available)
+				offer_update();
+			else
+				start_update_check(TRUE);
+		}
+		break;
 	case ID_TRAY_OPEN:
 		show_window();
 		break;
@@ -854,6 +904,235 @@ static void on_hscroll(LPARAM lparam)
 	schedule_save();
 }
 
+
+/* ------------------------------------------------------------------------- */
+/* Updates                                                                   */
+/* ------------------------------------------------------------------------- */
+
+struct update_job {
+	BOOL manual;
+	BOOL ok;
+	struct en_release release;
+	WCHAR error[256];
+};
+
+struct download_job {
+	struct en_release release;
+	WCHAR path[MAX_PATH];
+	BOOL ok;
+	WCHAR error[256];
+};
+
+static void tray_balloon(const WCHAR *title, const WCHAR *text)
+{
+	NOTIFYICONDATAW nid;
+	memset(&nid, 0, sizeof(nid));
+	nid.cbSize = sizeof(nid);
+	nid.hWnd = A.hwnd;
+	nid.uID = TRAY_ID;
+	nid.uFlags = NIF_INFO;
+	nid.dwInfoFlags = NIIF_INFO;
+	wcsncpy_s(nid.szInfoTitle, ARRAYSIZE(nid.szInfoTitle), title, _TRUNCATE);
+	wcsncpy_s(nid.szInfo, ARRAYSIZE(nid.szInfo), text, _TRUNCATE);
+	Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+static void show_version_state(void)
+{
+	WCHAR text[160];
+	if (A.has_available)
+		swprintf_s(text, 160, TR("EasyNoise %ls  -  Update %d.%d.%d verfügbar", "EasyNoise %ls  -  update %d.%d.%d available"),
+			   EN_VERSION_WSTRING, A.available.major, A.available.minor, A.available.patch);
+	else
+		swprintf_s(text, 160, L"EasyNoise %ls", EN_VERSION_WSTRING);
+	SetWindowTextW(A.version_label, text);
+
+	if (A.update_busy) {
+		EnableWindow(A.update_button, FALSE);
+		return;
+	}
+	EnableWindow(A.update_button, TRUE);
+	if (A.has_available) {
+		swprintf_s(text, 160, TR("Auf %d.%d.%d aktualisieren", "Update to %d.%d.%d"), A.available.major,
+			   A.available.minor, A.available.patch);
+		SetWindowTextW(A.update_button, text);
+	} else {
+		SetWindowTextW(A.update_button, TR("Nach Updates suchen", "Check for updates"));
+	}
+}
+
+static DWORD WINAPI update_check_proc(LPVOID param)
+{
+	struct update_job *job = param;
+	job->ok = en_update_check(&job->release, job->error, ARRAYSIZE(job->error));
+	if (!PostMessageW(A.hwnd, WM_APP_UPDATE_CHECKED, 0, (LPARAM)job)) {
+		en_release_clear(&job->release);
+		free(job);
+	}
+	return 0;
+}
+
+static void start_update_check(BOOL manual)
+{
+	if (A.update_busy)
+		return;
+	struct update_job *job = calloc(1, sizeof(*job));
+	if (!job)
+		return;
+	job->manual = manual;
+	A.update_busy = TRUE;
+	if (manual)
+		SetWindowTextW(A.update_button, TR("Suche ...", "Checking ..."));
+	show_version_state();
+	HANDLE thread = CreateThread(NULL, 0, update_check_proc, job, 0, NULL);
+	if (!thread) {
+		free(job);
+		A.update_busy = FALSE;
+		show_version_state();
+		return;
+	}
+	CloseHandle(thread);
+}
+
+static DWORD WINAPI update_download_proc(LPVOID param)
+{
+	struct download_job *job = param;
+	job->ok = en_update_download(&job->release, job->path, MAX_PATH, job->error, ARRAYSIZE(job->error));
+	if (!PostMessageW(A.hwnd, WM_APP_UPDATE_DOWNLOADED, 0, (LPARAM)job)) {
+		en_release_clear(&job->release);
+		free(job);
+	}
+	return 0;
+}
+
+/* Asks whether to install the release found by the last check and starts the
+ * download. */
+static void offer_update(void)
+{
+	if (!A.has_available || A.update_busy)
+		return;
+
+	WCHAR notes[1400] = L"";
+	if (A.available.notes)
+		wcsncpy_s(notes, ARRAYSIZE(notes), A.available.notes, _TRUNCATE);
+
+	WCHAR text[2400];
+	swprintf_s(text, ARRAYSIZE(text),
+		   TR("Version %d.%d.%d ist verfügbar (installiert: %ls).\n\n%ls\n\nJetzt aktualisieren? EasyNoise startet dabei neu.",
+		      "Version %d.%d.%d is available (installed: %ls).\n\n%ls\n\nUpdate now? EasyNoise restarts.") ,
+		   A.available.major, A.available.minor, A.available.patch, EN_VERSION_WSTRING, notes);
+	if (MessageBoxW(A.hwnd, text, TR("EasyNoise - Update", "EasyNoise - update"), MB_YESNO | MB_ICONQUESTION) != IDYES)
+		return;
+
+	struct download_job *job = calloc(1, sizeof(*job));
+	if (!job)
+		return;
+	job->release = A.available;
+	if (A.available.notes) {
+		job->release.notes = _wcsdup(A.available.notes);
+	}
+	A.update_busy = TRUE;
+	set_status(TR("Lade Update ...", "Downloading update ..."));
+	show_version_state();
+	HANDLE thread = CreateThread(NULL, 0, update_download_proc, job, 0, NULL);
+	if (!thread) {
+		en_release_clear(&job->release);
+		free(job);
+		A.update_busy = FALSE;
+		show_version_state();
+		return;
+	}
+	CloseHandle(thread);
+}
+
+static void on_update_checked(struct update_job *job)
+{
+	A.update_busy = FALSE;
+
+	if (!job->ok) {
+		if (job->manual) {
+			WCHAR text[400];
+			swprintf_s(text, 400, TR("Die Suche nach Updates hat nicht geklappt:\n%ls", "Checking for updates failed:\n%ls"),
+				   job->error);
+			MessageBoxW(A.hwnd, text, TR("EasyNoise - Update", "EasyNoise - update"), MB_OK | MB_ICONWARNING);
+		}
+		show_version_state();
+	} else {
+		int newer = en_version_compare(job->release.major, job->release.minor, job->release.patch, EN_VERSION_MAJOR,
+					       EN_VERSION_MINOR, EN_VERSION_PATCH);
+		WCHAR skipped[32];
+		en_update_skipped_version(skipped, 32);
+		WCHAR tag[32];
+		swprintf_s(tag, 32, L"%d.%d.%d", job->release.major, job->release.minor, job->release.patch);
+
+		if (newer > 0 && (job->manual || wcscmp(skipped, tag) != 0)) {
+			en_release_clear(&A.available);
+			A.available = job->release;
+			memset(&job->release, 0, sizeof(job->release));
+			A.has_available = TRUE;
+			show_version_state();
+			en_log(L"update available: %ls", tag);
+
+			if (job->manual) {
+				offer_update();
+			} else if (!IsWindowVisible(A.hwnd)) {
+				WCHAR text[160];
+				swprintf_s(text, 160, TR("Version %ls ist verfügbar. Zum Installieren hier klicken.",
+							 "Version %ls is available. Click here to install."), tag);
+				tray_balloon(L"EasyNoise", text);
+			}
+		} else {
+			if (newer <= 0) {
+				en_release_clear(&A.available);
+				A.has_available = FALSE;
+			}
+			show_version_state();
+			if (job->manual) {
+				WCHAR text[200];
+				swprintf_s(text, 200, TR("Du hast die neueste Version (%ls).", "You have the newest version (%ls)."),
+					   EN_VERSION_WSTRING);
+				MessageBoxW(A.hwnd, text, TR("EasyNoise - Update", "EasyNoise - update"), MB_OK | MB_ICONINFORMATION);
+			}
+		}
+	}
+	en_release_clear(&job->release);
+	free(job);
+}
+
+static void on_update_downloaded(struct download_job *job)
+{
+	A.update_busy = FALSE;
+
+	if (!job->ok) {
+		WCHAR text[400];
+		swprintf_s(text, 400, TR("Das Update konnte nicht geladen werden:\n%ls", "The update could not be downloaded:\n%ls"),
+			   job->error);
+		en_log(L"update download failed: %ls", job->error);
+		set_status(TR("Update fehlgeschlagen.", "Update failed."));
+		MessageBoxW(A.hwnd, text, TR("EasyNoise - Update", "EasyNoise - update"), MB_OK | MB_ICONWARNING);
+		show_version_state();
+	} else {
+		WCHAR error[256] = L"";
+		settings_save(&A.cfg);
+		if (en_update_install(job->path, &job->release, error, ARRAYSIZE(error))) {
+			/* The new version is starting; this one leaves. */
+			A.quitting = TRUE;
+			DestroyWindow(A.hwnd);
+		} else {
+			WCHAR text[400];
+			swprintf_s(text, 400, TR("Das Update konnte nicht installiert werden:\n%ls", "The update could not be installed:\n%ls"),
+				   error);
+			en_log(L"update install failed: %ls", error);
+			set_status(TR("Update fehlgeschlagen.", "Update failed."));
+			MessageBoxW(A.hwnd, text, TR("EasyNoise - Update", "EasyNoise - update"), MB_OK | MB_ICONWARNING);
+			DeleteFileW(job->path);
+			show_version_state();
+		}
+	}
+	en_release_clear(&job->release);
+	free(job);
+}
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	if (message == A.taskbar_created && A.taskbar_created != 0) {
@@ -876,6 +1155,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 		} else if (wparam == TIMER_SAVE) {
 			KillTimer(hwnd, TIMER_SAVE);
 			settings_save(&A.cfg);
+		} else if (wparam == TIMER_UPDATE_CHECK) {
+			SetTimer(hwnd, TIMER_UPDATE_CHECK, UPDATE_CHECK_INTERVAL_MS, NULL);
+			if (A.cfg.auto_update)
+				start_update_check(FALSE);
+		} else if (wparam == TIMER_HEALTHY) {
+			KillTimer(hwnd, TIMER_HEALTHY);
+			en_update_confirm_healthy();
 		}
 		return 0;
 	case WM_APP_CORE_READY:
@@ -890,10 +1176,26 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 		} else {
 			push_params();
 			engine_restart();
+			/* After a while without trouble the update counts as good. */
+			SetTimer(hwnd, TIMER_HEALTHY, HEALTHY_AFTER_MS, NULL);
 		}
+		SetTimer(hwnd, TIMER_UPDATE_CHECK, FIRST_UPDATE_CHECK_MS, NULL);
+		return 0;
+	case WM_APP_UPDATE_CHECKED:
+		on_update_checked((struct update_job *)lparam);
+		return 0;
+	case WM_APP_UPDATE_DOWNLOADED:
+		on_update_downloaded((struct download_job *)lparam);
+		return 0;
+	case WM_APP_QUIT:
+		A.quitting = TRUE;
+		DestroyWindow(hwnd);
 		return 0;
 	case WM_APP_TRAY:
-		if (LOWORD(lparam) == WM_LBUTTONDBLCLK || LOWORD(lparam) == WM_LBUTTONUP)
+		if (LOWORD(lparam) == 0x405) { /* NIN_BALLOONUSERCLICK */
+			show_window();
+			offer_update();
+		} else if (LOWORD(lparam) == WM_LBUTTONDBLCLK || LOWORD(lparam) == WM_LBUTTONUP)
 			show_window();
 		else if (LOWORD(lparam) == WM_RBUTTONUP || LOWORD(lparam) == WM_CONTEXTMENU)
 			tray_menu();
@@ -919,6 +1221,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 	case WM_DESTROY:
 		KillTimer(hwnd, TIMER_TICK);
 		KillTimer(hwnd, TIMER_SAVE);
+		KillTimer(hwnd, TIMER_UPDATE_CHECK);
+		KillTimer(hwnd, TIMER_HEALTHY);
 		settings_save(&A.cfg);
 		tray_remove();
 		engine_stop_now();
@@ -967,6 +1271,22 @@ static int cmd_list_devices(const WCHAR *report_path)
 	return 0;
 }
 
+/* Closes a running EasyNoise and waits until it is gone (installer, update). */
+static void quit_running_instance(void)
+{
+	HWND other = FindWindowW(WINDOW_CLASS, NULL);
+	if (!other)
+		return;
+	PostMessageW(other, WM_APP_QUIT, 0, 0);
+	HANDLE mutex = CreateMutexW(NULL, FALSE, MUTEX_NAME);
+	if (mutex) {
+		DWORD w = WaitForSingleObject(mutex, 15000);
+		if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED)
+			ReleaseMutex(mutex);
+		CloseHandle(mutex);
+	}
+}
+
 /* ------------------------------------------------------------------------- */
 /* Entry point                                                               */
 /* ------------------------------------------------------------------------- */
@@ -993,12 +1313,36 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 			}
 			if (wcscmp(argv[i], L"--tray") == 0)
 				tray_start = TRUE;
+			else if (wcscmp(argv[i], L"--updated") == 0)
+				A.updated_start = TRUE;
+			else if (wcsncmp(argv[i], L"--rolledback=", 13) == 0)
+				wcsncpy_s(A.rolled_back_from, 32, argv[i] + 13, _TRUNCATE);
+			else if (wcscmp(argv[i], L"--quit") == 0) {
+				quit_running_instance();
+				LocalFree(argv);
+				return 0;
+			} else if (wcscmp(argv[i], L"--uninstall") == 0) {
+				quit_running_instance();
+				autostart_apply(FALSE);
+				LocalFree(argv);
+				return 0;
+			}
 		}
 		LocalFree(argv);
 	}
 
 	/* Only one copy at a time: bring the running one to the front. */
 	HANDLE mutex = CreateMutexW(NULL, TRUE, MUTEX_NAME);
+	if (mutex && GetLastError() == ERROR_ALREADY_EXISTS && (A.updated_start || A.rolled_back_from[0])) {
+		/* Started by the previous version while it is still closing. */
+		for (int attempt = 0; attempt < 30; attempt++) {
+			CloseHandle(mutex);
+			Sleep(500);
+			mutex = CreateMutexW(NULL, TRUE, MUTEX_NAME);
+			if (!mutex || GetLastError() != ERROR_ALREADY_EXISTS)
+				break;
+		}
+	}
 	if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
 		HWND other = FindWindowW(WINDOW_CLASS, NULL);
 		if (other)
@@ -1008,7 +1352,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 	}
 
 	en_log_open();
-	en_log(L"---- EasyNoise 1.2.0 starting ----");
+	en_log(L"---- EasyNoise " EN_VERSION_WSTRING L" starting ----");
+
+	/* A new version that keeps failing is replaced by the previous one. */
+	if (en_update_check_pending()) {
+		if (mutex)
+			CloseHandle(mutex);
+		return 0;
+	}
 
 	g_german = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN;
 
@@ -1050,7 +1401,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 	}
 
 	const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-	RECT rect = {0, 0, S(480), S(588)};
+	RECT rect = {0, 0, S(480), S(650)};
 	AdjustWindowRect(&rect, style, FALSE);
 	const int win_w = rect.right - rect.left;
 	const int win_h = rect.bottom - rect.top;
@@ -1075,6 +1426,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 	if (!A.start_hidden) {
 		ShowWindow(hwnd, show);
 		UpdateWindow(hwnd);
+	}
+
+	if (A.updated_start) {
+		WCHAR text[120];
+		swprintf_s(text, 120, TR("Auf Version %ls aktualisiert.", "Updated to version %ls."), EN_VERSION_WSTRING);
+		tray_balloon(L"EasyNoise", text);
+	} else if (A.rolled_back_from[0]) {
+		WCHAR text[200];
+		swprintf_s(text, 200, TR("Version %ls lief nicht stabil. Zurück auf %ls, die neue Version wird übersprungen.",
+					 "Version %ls was not stable. Back on %ls, the new version is skipped."),
+			   A.rolled_back_from, EN_VERSION_WSTRING);
+		tray_balloon(L"EasyNoise", text);
 	}
 
 	/* Loading the model takes a moment; the window stays usable meanwhile. */

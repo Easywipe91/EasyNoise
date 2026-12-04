@@ -51,3 +51,9 @@ $CC -std=gnu17 -g -O1 $WARNINGS -fsanitize=address,undefined -fno-sanitize-recov
 	"$HERE/selftest_main.c" -lm -lpthread -o "$OUT/selftest"
 
 "$OUT/selftest" > /dev/null
+
+# 6. Reading GitHub's release answer for the app's updater.
+$CC -std=gnu17 -g -O1 $WARNINGS -fsanitize=address,undefined -fno-sanitize-recover=all \
+	"$ROOT/app/release_parse.c" "$HERE/release_parse_test.c" -o "$OUT/release_parse_test"
+
+"$OUT/release_parse_test"

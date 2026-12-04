@@ -1,10 +1,11 @@
 #include <winresrc.h>
+#include "version.h"
 
 1 ICON "easynoise.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,2,0,0
-PRODUCTVERSION 1,2,0,0
+FILEVERSION EN_VERSION_MAJOR,EN_VERSION_MINOR,EN_VERSION_PATCH,0
+PRODUCTVERSION EN_VERSION_MAJOR,EN_VERSION_MINOR,EN_VERSION_PATCH,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS VOS_NT_WINDOWS32
@@ -17,12 +18,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Easywipe91"
             VALUE "FileDescription", "EasyNoise - AI noise suppression for microphones"
-            VALUE "FileVersion", "1.2.0"
+            VALUE "FileVersion", EN_VERSION_STRING
             VALUE "InternalName", "EasyNoise"
             VALUE "LegalCopyright", "GPL-2.0-or-later"
             VALUE "OriginalFilename", "EasyNoise.exe"
             VALUE "ProductName", "EasyNoise"
-            VALUE "ProductVersion", "1.2.0"
+            VALUE "ProductVersion", EN_VERSION_STRING
         END
     END
     BLOCK "VarFileInfo"

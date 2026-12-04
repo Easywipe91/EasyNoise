@@ -98,10 +98,21 @@ keine Installation und keine Zusatzpakete; sie funktioniert mit jedem
 virtuellen Kabel, das ein Wiedergabegerät („Cable Input“) und ein Mikrofon
 („Cable Output“) mitbringt.
 
+### Updates und Deinstallation
+
+- EasyNoise sucht beim Start und danach alle 12 Stunden auf GitHub nach einer
+  neuen Version (abschaltbar). Mit **Nach Updates suchen** geht es von Hand.
+  Das Update wird per SHA-256 geprüft, ersetzt die EXE und startet neu. Läuft
+  die neue Version dreimal hintereinander nicht stabil an, kehrt EasyNoise
+  automatisch zur vorherigen zurück und überspringt diese Version.
+- Deinstallieren: Windows-Einstellungen → Apps → EasyNoise. Auf Wunsch werden
+  auch die Einstellungen gelöscht.
+
 ### Einrichtung
 
-1. Auf GitHub unter **Actions** im neuesten erfolgreichen Lauf das Artifact
-   `easynoise-app-windows-x64` herunterladen, entpacken und `EasyNoise.exe`
+1. Auf GitHub unter **Releases** die neueste `EasyNoise-Setup.exe` laden und
+   ausführen (Installation nur für den eigenen Benutzer, kein Administrator
+   nötig, Autostart wählbar). Alternativ `EasyNoise.exe` direkt laden und
    starten (Ablageort egal).
 2. **Mikrofon** wählen (zum Beispiel die Steinberg-Schnittstelle). Bei
    Geräten mit mehreren Eingängen unter **Mikrofon-Kanal** den Eingang wählen,

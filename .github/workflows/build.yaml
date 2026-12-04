@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-${{ github.ref }}
@@ -228,9 +228,52 @@ jobs:
           path: release
           if-no-files-found: error
 
+      # The installer (per user, with uninstaller), built from the exe above.
+      - name: Build installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content buildspec.json -Raw | ConvertFrom-Json).version
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          & $iscc "/DMyVersion=$version" installer/EasyNoise.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          Copy-Item build_x64/RelWithDebInfo/EasyNoise.exe out/EasyNoise.exe
+          (Get-FileHash out/EasyNoise.exe -Algorithm SHA256).Hash.ToLower() | Out-File -Encoding ascii -NoNewline out/EasyNoise.exe.sha256
+          Compress-Archive -Path release/* -DestinationPath out/easynoise-obs-plugin.zip -Force
+          Get-ChildItem out | Format-Table Name, Length
+
       - name: Upload app
         uses: actions/upload-artifact@v4
         with:
           name: easynoise-app-windows-x64
           path: build_x64/RelWithDebInfo/EasyNoise.exe
           if-no-files-found: error
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: easynoise-installer
+          path: out/EasyNoise-Setup.exe
+          if-no-files-found: error
+
+      # Every version on main becomes a GitHub release; the in-app updater
+      # reads EasyNoise.exe and its checksum from it.
+      - name: Publish release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ github.event.head_commit.message }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content buildspec.json -Raw | ConvertFrom-Json).version
+          $tag = "v$version"
+          $files = @('out/EasyNoise.exe', 'out/EasyNoise.exe.sha256', 'out/EasyNoise-Setup.exe', 'out/easynoise-obs-plugin.zip')
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            $notes = if ($env:NOTES) { $env:NOTES } else { "EasyNoise $tag" }
+            gh release create $tag @files --title "EasyNoise $tag" --notes "$notes"
+          } else {
+            gh release upload $tag @files --clobber
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Publishing the release failed" }

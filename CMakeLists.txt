@@ -99,6 +99,9 @@ if(WIN32)
   )
   add_custom_target(easynoise-df-static DEPENDS "${_df_static_library}")
 
+  # Version number for the exe (shown in the window, used by the updater).
+  configure_file(app/version.h.in "${CMAKE_CURRENT_BINARY_DIR}/app/version.h" @ONLY)
+
   add_executable(
     easynoise-app
     WIN32
@@ -111,6 +114,10 @@ if(WIN32)
     app/log.h
     app/selftest.c
     app/selftest.h
+    app/release_parse.c
+    app/release_parse.h
+    app/update_win.c
+    app/update_win.h
     src/easynoise-eq.c
     src/easynoise-eq.h
     src/easynoise-df.h
@@ -133,7 +140,10 @@ if(WIN32)
       oleaut32
       avrt
       uuid
+      winhttp
+      bcrypt
   )
+  target_include_directories(easynoise-app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app")
 
   set_target_properties(
     easynoise-app
