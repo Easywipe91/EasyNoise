@@ -66,6 +66,9 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #define TRAY_ID 1
 
+static void start_update_check(BOOL manual);
+static void offer_update(void);
+
 enum {
 	ID_IN_COMBO = 100,
 	ID_OUT_COMBO,
