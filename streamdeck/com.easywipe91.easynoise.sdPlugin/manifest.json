@@ -1,0 +1,66 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "UUID": "com.easywipe91.easynoise",
+  "Name": "EasyNoise",
+  "Version": "1.4.0.0",
+  "Author": "Easywipe91",
+  "Description": "Mute, push-to-talk, noise filter and presets for EasyNoise (AI noise suppression). Stummschalten, Push-to-Talk, Rauschfilter und Presets für EasyNoise.",
+  "URL": "https://github.com/Easywipe91/EasyNoise",
+  "Icon": "images/plugin",
+  "Category": "EasyNoise",
+  "CategoryIcon": "images/category",
+  "CodePath": "EasyNoiseDeck.exe",
+  "SDKVersion": 2,
+  "OS": [
+    { "Platform": "windows", "MinimumVersion": "10" }
+  ],
+  "Software": { "MinimumVersion": "6.4" },
+  "Actions": [
+    {
+      "UUID": "com.easywipe91.easynoise.mute",
+      "Name": "Stummschalten / Mute",
+      "Tooltip": "Mikrofon stumm an/aus - toggle mute",
+      "Icon": "images/action_mute",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/mute_on", "Name": "Mikrofon an / live" },
+        { "Image": "images/mute_off", "Name": "Stumm / muted" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.ptt",
+      "Name": "Push-to-Talk",
+      "Tooltip": "Gedrückt halten zum Sprechen - hold to talk",
+      "Icon": "images/action_ptt",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": false,
+      "States": [
+        { "Image": "images/ptt_idle", "Name": "Stumm / muted" },
+        { "Image": "images/ptt_talk", "Name": "Spricht / talking" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.filter",
+      "Name": "Rauschfilter / Noise filter",
+      "Tooltip": "KI-Rauschunterdrückung an/aus - toggle noise suppression",
+      "Icon": "images/action_filter",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/filter_on", "Name": "An / on" },
+        { "Image": "images/filter_off", "Name": "Aus / off" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.preset",
+      "Name": "Nächstes Preset / Next preset",
+      "Tooltip": "Wechselt zum nächsten Preset - switches to the next preset",
+      "Icon": "images/action_preset",
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/preset" }
+      ]
+    }
+  ]
+}

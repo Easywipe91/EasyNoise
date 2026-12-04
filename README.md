@@ -1,151 +1,227 @@
 # EasyNoise
 
-KI-Rauschunterdrückung für das Mikrofon, in zwei Varianten:
+**[Deutsch](#deutsch) · [English](#english)**
+
+KI-Rauschunterdrückung für das Mikrofon – als OBS-Plugin und als
+Windows-Programm für Discord, Spiele & Co. Läuft lokal auf der CPU, mit
+[DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet).
+
+AI noise suppression for your microphone – as an OBS plugin and as a Windows
+app for Discord, games & co. Runs locally on the CPU, powered by
+[DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet).
+
+---
+
+## Deutsch
+
+EasyNoise entfernt Hintergrundgeräusche wie Tastatur, Lüfter oder Straßenlärm
+aus dem Mikrofonsignal. Es gibt zwei Varianten:
 
 - **OBS-Filter** (Plugin) für den Ton in OBS Studio
 - **EasyNoise.exe** (Windows-Programm) für alles andere: Discord, Spiele,
-  Teams, Browser ... (siehe [Außerhalb von OBS](#außerhalb-von-obs-easynoiseexe))
+  Teams, Browser ...
 
-Der Filter entfernt
-Hintergrundgeräusche wie Tastatur, Lüfter oder Straßenlärm aus dem
-Mikrofonsignal und nutzt dafür das neuronale Netz
-[DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet).
+Beide laufen komplett lokal auf der CPU (unabhängig von der Grafikkarte), das
+Modell steckt in der Datei, es wird nichts nachgeladen.
 
-- läuft komplett lokal auf der CPU, unabhängig von der Grafikkarte
-- kein virtuelles Audiogerät nötig, der Filter sitzt direkt auf der Quelle
-- das Modell steckt in der Plugin-Datei, es wird nichts nachgeladen
+### Download
 
-## Voraussetzungen
+Alles liegt unter **[Releases](https://github.com/Easywipe91/EasyNoise/releases/latest)**:
 
-- Windows 10/11 (64 Bit)
-- OBS Studio 31.1.1 oder neuer
+| Datei | Wofür |
+| --- | --- |
+| `EasyNoise-Setup.exe` | Installer für das Windows-Programm (mit Deinstaller, optional Autostart und Stream-Deck-Plugin) |
+| `EasyNoise.exe` | Das Windows-Programm ohne Installation |
+| `easynoise-obs-plugin.zip` | Das OBS-Plugin |
 
-## Installation
+Voraussetzung: Windows 10/11 (64 Bit); für das Plugin OBS Studio 31.1.1 oder neuer.
 
-1. Auf GitHub im Reiter **Actions** den neuesten erfolgreichen Lauf von
-   „Build" öffnen und unten unter **Artifacts** `easynoise-windows-x64`
-   herunterladen.
-2. OBS beenden.
-3. Die ZIP-Datei entpacken und den enthaltenen Ordner `easynoise` nach
-   `C:\ProgramData\obs-studio\plugins\` kopieren. Falls der Ordner `plugins`
-   noch nicht existiert, anlegen. Danach muss es diese Datei geben:
+### OBS-Plugin
 
-   ```
-   C:\ProgramData\obs-studio\plugins\easynoise\bin\64bit\easynoise.dll
-   ```
+**Installation:** OBS beenden, die ZIP entpacken und den Ordner `easynoise`
+nach `C:\ProgramData\obs-studio\plugins\` kopieren (Ordner `plugins` notfalls
+anlegen; `C:\ProgramData` ist versteckt – Pfad einfach in die Adresszeile des
+Explorers einfügen). Danach muss es
+`C:\ProgramData\obs-studio\plugins\easynoise\bin\64bit\easynoise.dll` geben.
 
-4. OBS starten.
-
-`C:\ProgramData` ist ein versteckter Ordner. Am einfachsten den Pfad oben in
-die Adresszeile des Explorers einfügen.
-
-## Benutzung
-
-1. Im Audiomixer bei der Mikrofonquelle auf die drei Punkte klicken und
-   **Filter** wählen.
-2. Unten links auf **+** klicken und **EasyNoise KI-Rauschunterdrückung**
-   hinzufügen.
-3. Andere Rauschfilter auf derselben Quelle ausschalten. Mehrere
-   Rauschunterdrückungen hintereinander verschlechtern die Stimme.
-
-### Einstellungen
+**Benutzung:** Im Audiomixer bei der Mikrofonquelle auf die drei Punkte →
+**Filter** → **+** → **EasyNoise KI-Rauschunterdrückung**. Andere
+Rauschfilter auf derselben Quelle ausschalten.
 
 | Einstellung | Wirkung |
 | --- | --- |
-| Maximale Rauschminderung | Wie stark Geräusche höchstens abgesenkt werden. 100 dB entfernt so viel wie möglich, niedrigere Werte lassen etwas Raumklang übrig. |
-| Restgeräusche stärker unterdrücken | Dämpft leise Reste zwischen den Wörtern zusätzlich. Die Stimme kann etwas dünner klingen. |
-| Stimm-Equalizer | Formt den Klang der Stimme nach der Rauschunterdrückung. Standardmäßig aus. |
+| Maximale Rauschminderung | Wie stark Geräusche höchstens abgesenkt werden. 100 dB entfernt so viel wie möglich, weniger lässt etwas Raumklang übrig. |
+| Restgeräusche stärker unterdrücken | Dämpft leise Reste zwischen den Wörtern zusätzlich. |
+| Stimm-Equalizer | Hochpass (80 Hz) und vier Regler von −12 bis +12 dB: Fülle 180 Hz, Mulm 400 Hz, Präsenz 3,5 kHz, Brillanz 8 kHz. |
 
-Der Equalizer hat einen Hochpass und vier Regler von −12 bis +12 dB:
+Der Filter verzögert den Ton um etwa 30 ms; OBS gleicht das aus, Bild und Ton
+bleiben synchron. Kann der Filter nicht starten, wird der Ton unverändert
+durchgereicht (Grund in der OBS-Logdatei, Zeilen mit `[easynoise]`).
 
-| Regler | Frequenz | Wofür |
-| --- | --- | --- |
-| Rumpeln entfernen | unter 80 Hz | Stöße am Tisch, Griffgeräusche, Brummen |
-| Fülle | 180 Hz | Anheben für eine vollere, wärmere Stimme |
-| Mulm | 400 Hz | Leicht absenken, wenn die Stimme dumpf klingt |
-| Präsenz | 3,5 kHz | Anheben für mehr Klarheit und Verständlichkeit |
-| Brillanz | 8 kHz | Anheben für mehr Glanz, absenken bei spitzen S-Lauten |
+### Windows-Programm: EasyNoise.exe
 
-Starke Anhebungen machen das Signal lauter. Wenn der Pegel in den roten
-Bereich kommt, die Lautstärke der Quelle senken oder dahinter den
-OBS-Filter „Limiter" setzen.
-
-### Gut zu wissen
-
-- Der Filter verzögert den Ton um etwa 30 ms. OBS gleicht das über die
-  Zeitstempel aus, Bild und Ton bleiben synchron.
-- Beim Hinzufügen des Filters und beim Start von OBS wird das Modell geladen.
-  Das kann kurz dauern.
-- Das Modell arbeitet mit 48 kHz. Bei einer anderen Abtastrate in OBS wird
-  automatisch umgerechnet; 48 kHz in den OBS-Audioeinstellungen ist der
-  direkte Weg.
-- Jeder Kanal wird einzeln gefiltert. Stumme Kanäle kosten kaum Rechenzeit.
-- Falls der Filter nicht starten kann, wird der Ton unverändert
-  durchgereicht. Der Grund steht dann in der OBS-Logdatei
-  (Hilfe → Logdateien), die Zeilen beginnen mit `[easynoise]`.
-
-## Außerhalb von OBS: EasyNoise.exe
-
-Ein kleines Programm mit Tray-Symbol, das das Mikrofon mit demselben
-KI-Filter und Equalizer reinigt und das Ergebnis an ein Ausgabegerät schickt.
-Andere Programme wählen dann dieses Gerät als Mikrofon.
+Reinigt das Mikrofon mit demselben KI-Filter und schickt das Ergebnis an ein
+Ausgabegerät, das andere Programme als Mikrofon nutzen.
 
 **Wichtig:** Windows kennt kein Mikrofon, in das ein Programm hineinschreiben
-kann. Dafür braucht es einmalig ein *virtuelles Audiokabel* (ein vom Hersteller
-signierter Treiber). EasyNoise kann so einen Treiber nicht selbst mitbringen,
-weil Windows nur von Microsoft freigegebene Treiber lädt. Die EXE selbst braucht
-keine Installation und keine Zusatzpakete; sie funktioniert mit jedem
-virtuellen Kabel, das ein Wiedergabegerät („Cable Input“) und ein Mikrofon
-(„Cable Output“) mitbringt.
+kann. Dafür braucht es einmalig ein *virtuelles Audiokabel* (signierter
+Treiber, z. B. VB-Cable). EasyNoise kann so einen Treiber nicht mitbringen,
+weil Windows nur von Microsoft freigegebene Treiber lädt.
 
-### Updates und Deinstallation
+**Einrichtung**
 
-- EasyNoise sucht beim Start und danach alle 12 Stunden auf GitHub nach einer
-  neuen Version (abschaltbar). Mit **Nach Updates suchen** geht es von Hand.
-  Das Update wird per SHA-256 geprüft, ersetzt die EXE und startet neu. Läuft
-  die neue Version dreimal hintereinander nicht stabil an, kehrt EasyNoise
-  automatisch zur vorherigen zurück und überspringt diese Version.
-- Deinstallieren: Windows-Einstellungen → Apps → EasyNoise. Auf Wunsch werden
-  auch die Einstellungen gelöscht.
+1. `EasyNoise-Setup.exe` ausführen (nur für den eigenen Benutzer, kein
+   Administrator nötig).
+2. **Mikrofon** wählen; bei Interfaces mit mehreren Eingängen unter
+   **Mikrofon-Kanal** den richtigen Eingang.
+3. **Ausgabe:** das Wiedergabegerät des virtuellen Kabels („Cable Input“) –
+   nicht die Lautsprecher.
+4. In Discord als Mikrofon das Gegenstück („Cable Output“) wählen und Discords
+   eigene Rauschunterdrückung ausschalten.
 
-### Einrichtung
+**Funktionen**
 
-1. Auf GitHub unter **Releases** die neueste `EasyNoise-Setup.exe` laden und
-   ausführen (Installation nur für den eigenen Benutzer, kein Administrator
-   nötig, Autostart wählbar). Alternativ `EasyNoise.exe` direkt laden und
-   starten (Ablageort egal).
-2. **Mikrofon** wählen (zum Beispiel die Steinberg-Schnittstelle). Bei
-   Geräten mit mehreren Eingängen unter **Mikrofon-Kanal** den Eingang wählen,
-   an dem das Mikrofon steckt; die Pegelanzeige zeigt, ob dort etwas ankommt.
-3. Als **Ausgabe** das Wiedergabegerät des virtuellen Kabels wählen. Nicht die
-   Lautsprecher, sonst hörst du dich selbst.
-4. In Discord (oder dem anderen Programm) als Mikrofon das Gegenstück des
-   Kabels wählen („Cable Output“). Discords eigene Rauschunterdrückung dort
-   ausschalten.
+- **Rauschunterdrückung** mit einstellbarer Stärke und Nachfilter.
+- **Stimm-Equalizer** wie im OBS-Plugin.
+- **Lautstärke-Regelung:** *Noise Gate* (Sprechpausen ganz stumm),
+  *Kompressor* (gleicht laut und leise aus, mit „Lauter machen“) und
+  *Limiter* (verhindert Übersteuern, standardmäßig an).
+- **Stummschalten** per Knopf, Tray-Menü, globalem **Hotkey** (funktioniert
+  auch im Spiel) oder **Push-to-Talk** (Taste gedrückt halten). Stumm wird
+  im Tray-Symbol rot angezeigt.
+- **Presets:** Standard, Natürlich, Warm, Klar, Podcast – plus eigene (Namen
+  eintippen → *Speichern*).
+- **Vorher / Nachher:** 5 Sekunden aufnehmen und Original und gefilterte
+  Fassung (mit den aktuellen Einstellungen) über die Lautsprecher vergleichen.
+- **Tray-Menü** (Rechtsklick): Stumm, Rauschunterdrückung, Equalizer,
+  Kompressor, Preset wechseln, Beenden.
+- **Stream-Deck-Plugin** (wählbar im Installer, wenn die Stream-Deck-Software
+  installiert ist): Tasten für *Stummschalten*, *Push-to-Talk*,
+  *Rauschfilter* und *Nächstes Preset*, mit eigenen Symbolen, die den
+  aktuellen Zustand zeigen. Läuft EasyNoise nicht, startet die Taste es.
+- **Updates direkt aus der App:** sucht beim Start und alle 12 Stunden nach
+  einer neuen Version (abschaltbar) oder per Knopf. Das Update wird per
+  SHA-256 geprüft; läuft eine neue Version dreimal nicht stabil an, geht
+  EasyNoise automatisch auf die vorige zurück.
+- **Deinstallieren:** Windows-Einstellungen → Apps → EasyNoise (entfernt
+  auch das Stream-Deck-Plugin; Einstellungen auf Wunsch).
 
-Das Fenster lässt sich schließen, das Programm läuft im Tray weiter (Rechtsklick
-auf das Symbol: Öffnen, Rauschunterdrückung an/aus, Beenden). Mit „Mit Windows
-starten“ startet es im Hintergrund. Einstellungen und eine Logdatei
-(`easynoise.log`, bei Problemen hilfreich) liegen in `%APPDATA%\EasyNoise`.
+Das Fenster lässt sich schließen, das Programm läuft im Tray weiter.
+Einstellungen, Presets und Logdateien liegen in `%APPDATA%\EasyNoise`.
 
-### Gut zu wissen
+**Gut zu wissen:** Die Verzögerung liegt bei etwa 80–100 ms. Mikrofon und
+Ausgabe laufen mit eigenen Uhren, EasyNoise gleicht die Abweichung unhörbar
+aus. Fällt ein Gerät weg, steht der Grund im Fenster und es wird automatisch
+neu versucht. Das Programm ist nicht signiert; SmartScreen kann beim ersten
+Start warnen („Weitere Informationen“ → „Trotzdem ausführen“).
 
-- Die Verzögerung liegt bei etwa 80 bis 100 ms (30 ms KI-Filter plus
-  Puffer für einen ruhigen Ton), im Gespräch nicht störend.
-- Mikrofon und Ausgabegerät laufen mit eigenen Uhren. EasyNoise gleicht die
-  winzige Abweichung unhörbar aus, so dass es auch bei langem Betrieb nicht
-  knackt.
-- Läuft ein Gerät nicht (abgesteckt, von einem anderen Programm exklusiv
-  belegt), steht der Grund unten im Fenster, und es wird alle paar Sekunden
-  neu versucht.
-- Das Programm ist nicht signiert; Windows SmartScreen kann beim ersten Start
-  warnen („Weitere Informationen“ → „Trotzdem ausführen“).
+---
 
-## Selbst bauen
+## English
 
-Der Build läuft automatisch über GitHub Actions bei jedem Push auf `main`
-(`.github/workflows/build.yaml`). Lokal unter Windows werden Visual Studio
-2022, CMake ab 3.28 und Rust (stable, MSVC) benötigt:
+EasyNoise removes background noise such as keyboards, fans or traffic from
+your microphone. It comes in two flavours:
+
+- **OBS filter** (plugin) for audio inside OBS Studio
+- **EasyNoise.exe** (Windows app) for everything else: Discord, games, Teams,
+  browsers ...
+
+Both run fully locally on the CPU (no particular graphics card needed); the
+model is built in, nothing is downloaded at runtime.
+
+### Download
+
+Everything is on the **[Releases](https://github.com/Easywipe91/EasyNoise/releases/latest)** page:
+
+| File | Purpose |
+| --- | --- |
+| `EasyNoise-Setup.exe` | Installer for the Windows app (with uninstaller, optional autostart and Stream Deck plugin) |
+| `EasyNoise.exe` | The Windows app without installation |
+| `easynoise-obs-plugin.zip` | The OBS plugin |
+
+Requires Windows 10/11 (64-bit); the plugin needs OBS Studio 31.1.1 or newer.
+
+### OBS plugin
+
+**Install:** close OBS, unzip and copy the `easynoise` folder to
+`C:\ProgramData\obs-studio\plugins\` (create `plugins` if needed;
+`C:\ProgramData` is hidden – paste the path into Explorer's address bar).
+Afterwards `C:\ProgramData\obs-studio\plugins\easynoise\bin\64bit\easynoise.dll`
+must exist.
+
+**Use:** in the audio mixer click the three dots of your microphone →
+**Filters** → **+** → **EasyNoise AI Noise Suppression**. Turn off other noise
+filters on the same source.
+
+| Setting | Effect |
+| --- | --- |
+| Maximum noise reduction | How far noise is lowered at most. 100 dB removes as much as possible, less keeps some room sound. |
+| Stronger suppression of residual noise | Additionally damps quiet leftovers between words. |
+| Voice equalizer | High-pass (80 Hz) and four controls from −12 to +12 dB: body 180 Hz, mud 400 Hz, presence 3.5 kHz, air 8 kHz. |
+
+The filter delays audio by about 30 ms; OBS compensates, so picture and sound
+stay in sync. If the filter cannot start, audio passes through unchanged (see
+the OBS log, lines starting with `[easynoise]`).
+
+### Windows app: EasyNoise.exe
+
+Cleans your microphone with the same AI filter and sends the result to an
+output device that other programs use as their microphone.
+
+**Important:** Windows has no microphone a program can write into. You need a
+*virtual audio cable* once (a signed driver, e.g. VB-Cable). EasyNoise cannot
+ship such a driver because Windows only loads drivers approved by Microsoft.
+
+**Setup**
+
+1. Run `EasyNoise-Setup.exe` (per user, no administrator needed).
+2. Pick your **microphone**; on interfaces with several inputs choose the
+   right one under **Microphone channel**.
+3. **Output:** the playback side of the virtual cable ("Cable Input") – not
+   your speakers.
+4. In Discord select the other side ("Cable Output") as microphone and turn
+   off Discord's own noise suppression.
+
+**Features**
+
+- **Noise suppression** with adjustable strength and post filter.
+- **Voice equalizer** as in the OBS plugin.
+- **Level control:** *noise gate* (silent pauses), *compressor* (evens out
+  loud and quiet speech, with make-up gain) and *limiter* (prevents clipping,
+  on by default).
+- **Mute** via button, tray menu, global **hotkey** (works in games too) or
+  **push-to-talk** (hold a key). Muted shows as a red tray icon.
+- **Presets:** Standard, Natural, Warm, Clear, Podcast – plus your own (type a
+  name → *Save*).
+- **Before / after:** record 5 seconds and compare the original with the
+  filtered version (current settings) on your speakers.
+- **Tray menu** (right click): mute, noise suppression, equalizer,
+  compressor, switch preset, exit.
+- **Stream Deck plugin** (optional in the installer when the Stream Deck
+  software is installed): keys for *Mute*, *Push-to-Talk*, *Noise filter* and
+  *Next preset*, with icons that show the current state. If EasyNoise is not
+  running, pressing a key starts it.
+- **In-app updates:** checks on start and every 12 hours (can be turned off)
+  or on demand. Updates are verified with SHA-256; if a new version fails to
+  start three times, EasyNoise rolls back automatically.
+- **Uninstall:** Windows Settings → Apps → EasyNoise (also removes the Stream
+  Deck plugin; settings optional).
+
+Closing the window keeps the app running in the tray. Settings, presets and
+logs live in `%APPDATA%\EasyNoise`.
+
+**Good to know:** latency is about 80–100 ms. Microphone and output run on
+separate clocks; EasyNoise compensates inaudibly. If a device disappears, the
+reason is shown and it retries automatically. The app is not code-signed, so
+SmartScreen may warn on first start ("More info" → "Run anyway").
+
+---
+
+## Building / Bauen
+
+GitHub Actions builds, tests and publishes a release on every push to `main`
+(`.github/workflows/build.yaml`). Locally on Windows you need Visual Studio
+2022, CMake ≥ 3.28 and Rust (stable, MSVC):
 
 ```
 cmake --preset windows-x64
@@ -153,56 +229,26 @@ cmake --build --preset windows-x64 --config RelWithDebInfo
 cmake --install build_x64 --prefix release --config RelWithDebInfo
 ```
 
-### Aufbau
-
-| Pfad | Inhalt |
+| Path | Content |
 | --- | --- |
-| `src/easynoise-filter.c` | Der OBS-Filter: Pufferung, Abtastratenwandlung, Einstellungen |
-| `app/` | EasyNoise.exe: Audiokette (`en_core.c`), Windows-Audio (`audio_win.c`), Oberfläche (`main_win.c`), Selbsttest |
-| `src/easynoise-eq.c` | Der Stimm-Equalizer |
-| `src/plugin-main.c` | Anmeldung des Plugins bei OBS |
-| `deepfilter/` | Rust-Bibliothek, die DeepFilterNet über eine kleine C-Schnittstelle bereitstellt |
-| `data/locale/` | Texte (Deutsch, Englisch) |
-| `tests/` | Tests für die Filterlogik |
+| `src/` | OBS filter, voice equalizer, plugin entry |
+| `app/` | EasyNoise.exe: audio chain (`en_core.c`), gate/compressor/limiter (`en_dynamics.c`), Windows audio, UI, updater, self test |
+| `streamdeck/` | Stream Deck plugin (`EasyNoiseDeck.exe`, manifest, images) |
+| `installer/` | Inno Setup script |
+| `deepfilter/` | Rust library exposing DeepFilterNet through a small C interface |
+| `tests/` | Tests |
 
-### Tests
+Every CI build runs the real model (`easynoise-engine-test`), loads the
+packaged plugin into libobs (`easynoise-obs-test`), checks the equalizer, runs
+`EasyNoise.exe --selftest` through the full app pipeline and drives the Stream
+Deck plugin against a stand-in Stream Deck and the running app. Platform
+independent tests (exact sample checks, clock drift, dynamics, protocol
+parsing) run with `tests/run.sh /path/to/obs-studio` (gcc/clang with
+sanitizers).
 
-Bei jedem Build auf GitHub laufen mehrere Testprogramme unter Windows mit:
+## License / Lizenz
 
-- `easynoise-engine-test` prüft das echte DeepFilterNet-Modell: Rauschen wird
-  entfernt, Sprache bleibt erhalten (gemessen an einer Sprachaufnahme mit und
-  ohne Störgeräusch), die Einstellungen wirken, die Verzögerung stimmt und die
-  Verarbeitung ist schneller als Echtzeit.
-- `easynoise-obs-test` startet libobs ohne Fenster, lädt das fertig gepackte
-  Plugin so wie OBS es tut, hängt den Filter an eine Quelle und schickt Ton
-  hindurch, bei 48 kHz und 44,1 kHz, auf Deutsch und Englisch.
-
-- `easynoise-eq-test` prüft, dass jeder Equalizer-Regler den Pegel bei den
-  richtigen Frequenzen um den eingestellten Wert ändert.
-- `EasyNoise.exe --selftest` schickt Rauschen und einen sprachähnlichen Ton
-  durch die ganze Audiokette der EXE mit dem echten Modell, prüft Pufferung,
-  Uhrenabweichung, Ein/Aus und Equalizer und braucht kein Audiogerät. Außerdem
-  prüft der Build, dass die EXE ohne Visual-C++-Laufzeit auskommt.
-
-Zusätzlich gibt es Tests der Pufferlogik, die ohne Windows auskommen. Sie
-bauen den echten Filter gegen die OBS-Header und ersetzt DeepFilterNet durch
-eine reine Verzögerung. So lässt sich exakt prüfen, dass kein Sample verloren
-geht, doppelt vorkommt oder an der falschen Stelle landet und dass Paketgrößen
-und Zeitstempel stimmen. Dasselbe gilt für die Audiokette der EXE, zusätzlich
-mit abweichenden Uhren von Mikrofon und Ausgabe.
-
-```
-tests/run.sh /pfad/zu/obs-studio
-```
-
-Benötigt einen C-Compiler mit Address-Sanitizer (gcc oder clang, Linux/macOS)
-und den Quelltext von OBS Studio ab 31.1.1.
-
-## Lizenzen
-
-EasyNoise steht unter der GPL-2.0-or-later (siehe `LICENSE`), wie OBS Studio
-selbst. Das Projektgerüst stammt aus dem
+GPL-2.0-or-later (see `LICENSE`), like OBS Studio. Based on the
 [obs-plugintemplate](https://github.com/obsproject/obs-plugintemplate).
-
-DeepFilterNet von Hendrik Schröter steht unter MIT/Apache-2.0; der Lizenztext
-liegt dem Plugin unter `data/licenses/` bei.
+DeepFilterNet by Hendrik Schröter is MIT/Apache-2.0; its license text ships
+with the plugin under `data/licenses/`.

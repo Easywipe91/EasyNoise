@@ -28,6 +28,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <objbase.h>
 #include <shellapi.h>
 
+#include <stddef.h>
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,11 +54,20 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define WM_APP_QUIT (WM_APP + 4)
 #define WM_APP_UPDATE_CHECKED (WM_APP + 5)
 #define WM_APP_UPDATE_DOWNLOADED (WM_APP + 6)
+/* Remote control (Stream Deck plugin): wparam = REMOTE_* command, the
+ * answer is a combination of STATE_* bits. Part of the plugin protocol:
+ * keep the numbers. */
+#define WM_APP_REMOTE (WM_APP + 7)
+#define WM_APP_RENDERED (WM_APP + 8)
 
 #define TIMER_TICK 1
 #define TIMER_SAVE 2
 #define TIMER_UPDATE_CHECK 3
 #define TIMER_HEALTHY 4
+#define TIMER_PTT 5
+#define PTT_POLL_MS 15
+#define HOTKEY_ID 1
+#define TEST_SECONDS 5
 #define TICK_MS 50
 #define SAVE_DELAY_MS 600
 #define RETRY_MS 3000
@@ -91,6 +102,22 @@ enum {
 	ID_METER_IN,
 	ID_METER_OUT,
 	ID_AUTOSTART,
+	ID_GATE,
+	ID_GATE_DB,
+	ID_COMP,
+	ID_COMP_STRENGTH,
+	ID_COMP_MAKEUP,
+	ID_LIMITER,
+	ID_MUTE,
+	ID_HOTKEY_MODE,
+	ID_HOTKEY,
+	ID_PRESET_COMBO,
+	ID_PRESET_SAVE,
+	ID_PRESET_DELETE,
+	ID_TEST_RECORD,
+	ID_TEST_ORIGINAL,
+	ID_TEST_FILTERED,
+	ID_TEST_STOP,
 	ID_AUTO_UPDATE,
 	ID_UPDATE_BUTTON,
 	ID_VERSION,
@@ -99,7 +126,18 @@ enum {
 	ID_TRAY_OPEN = 200,
 	ID_TRAY_TOGGLE,
 	ID_TRAY_EXIT,
+	ID_TRAY_MUTE,
+	ID_TRAY_EQ,
+	ID_TRAY_COMP,
+	ID_TRAY_PRESET = 300, /* + preset index */
 };
+
+enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_TOGGLE_FILTER, REMOTE_NEXT_PRESET };
+#define STATE_ALIVE 1
+#define STATE_MUTED 2 /* nothing goes out right now */
+#define STATE_FILTER 4
+#define STATE_PTT_MODE 8
+#define STATE_TALKING 16 /* push-to-talk held */
 
 #define ATTEN_MIN 6
 #define ATTEN_MAX 100
@@ -116,24 +154,45 @@ static BOOL g_german = TRUE;
 /* Settings                                                                  */
 /* ------------------------------------------------------------------------- */
 
+/* Everything that shapes the sound; a preset stores exactly this. */
+struct sound {
+	int enabled;
+	int atten;
+	int post_filter;
+	int eq_enabled;
+	int eq_low_cut;
+	int bass, low_mid, presence, treble;
+	int gate;
+	int gate_db;       /* -80..-10 */
+	int comp;
+	int comp_strength; /* 1..10 */
+	int comp_makeup;   /* 0..18 dB */
+	int limiter;
+};
+
+#define GATE_MIN -80
+#define GATE_MAX -10
+#define COMP_MIN 1
+#define COMP_MAX 10
+#define MAKEUP_MAX 18
+
+enum { HOTKEY_OFF, HOTKEY_TOGGLE, HOTKEY_PTT };
+
 struct settings {
 	WCHAR input_id[EN_DEV_ID_LEN];
 	WCHAR output_id[EN_DEV_ID_LEN];
 	int input_channel;
-	BOOL enabled;
-	int atten;
-	BOOL post_filter;
-	BOOL eq_enabled;
-	BOOL eq_low_cut;
-	int bass, low_mid, presence, treble;
+	struct sound snd;
+	WCHAR preset[64];
+	int hotkey_mode;
+	int hotkey; /* HOTKEY control value: low byte key, high byte HOTKEYF_* */
 	BOOL autostart;
 	BOOL auto_update;
 };
 
-static void settings_defaults(struct settings *s)
+static void sound_defaults(struct sound *s)
 {
 	memset(s, 0, sizeof(*s));
-	s->input_channel = EN_CHANNEL_AUTO;
 	s->enabled = TRUE;
 	s->atten = ATTEN_MAX;
 	s->post_filter = TRUE;
@@ -143,6 +202,21 @@ static void settings_defaults(struct settings *s)
 	s->low_mid = -2;
 	s->presence = 2;
 	s->treble = 1;
+	s->gate = FALSE;
+	s->gate_db = -50;
+	s->comp = FALSE;
+	s->comp_strength = 5;
+	s->comp_makeup = 6;
+	s->limiter = TRUE;
+}
+
+static void settings_defaults(struct settings *s)
+{
+	memset(s, 0, sizeof(*s));
+	s->input_channel = EN_CHANNEL_AUTO;
+	sound_defaults(&s->snd);
+	s->hotkey_mode = HOTKEY_OFF;
+	s->hotkey = 0;
 	s->autostart = FALSE;
 	s->auto_update = TRUE;
 }
@@ -157,6 +231,72 @@ static void settings_path(WCHAR *path, size_t chars)
 	swprintf_s(path, chars, L"%ls\\settings.ini", en_data_dir());
 }
 
+/* Where each sound value lives in the INI: section and key of the main
+ * settings, and the key inside a preset section. Values are stored with an
+ * offset of 100 so the INI reader (only non-negative numbers) reads them
+ * back. */
+static const struct sound_field {
+	const WCHAR *section, *key, *preset_key;
+	size_t offset;
+	int lo, hi;
+} sound_fields[] = {
+	{L"filter", L"enabled", L"filter", offsetof(struct sound, enabled), 0, 1},
+	{L"filter", L"strength", L"strength", offsetof(struct sound, atten), ATTEN_MIN, ATTEN_MAX},
+	{L"filter", L"post_filter", L"post_filter", offsetof(struct sound, post_filter), 0, 1},
+	{L"eq", L"enabled", L"eq", offsetof(struct sound, eq_enabled), 0, 1},
+	{L"eq", L"low_cut", L"low_cut", offsetof(struct sound, eq_low_cut), 0, 1},
+	{L"eq", L"bass", L"bass", offsetof(struct sound, bass), -EQ_RANGE, EQ_RANGE},
+	{L"eq", L"low_mid", L"low_mid", offsetof(struct sound, low_mid), -EQ_RANGE, EQ_RANGE},
+	{L"eq", L"presence", L"presence", offsetof(struct sound, presence), -EQ_RANGE, EQ_RANGE},
+	{L"eq", L"treble", L"treble", offsetof(struct sound, treble), -EQ_RANGE, EQ_RANGE},
+	{L"dynamics", L"gate", L"gate", offsetof(struct sound, gate), 0, 1},
+	{L"dynamics", L"gate_db", L"gate_db", offsetof(struct sound, gate_db), GATE_MIN, GATE_MAX},
+	{L"dynamics", L"comp", L"comp", offsetof(struct sound, comp), 0, 1},
+	{L"dynamics", L"comp_strength", L"comp_strength", offsetof(struct sound, comp_strength), COMP_MIN, COMP_MAX},
+	{L"dynamics", L"comp_makeup", L"comp_makeup", offsetof(struct sound, comp_makeup), 0, MAKEUP_MAX},
+	{L"dynamics", L"limiter", L"limiter", offsetof(struct sound, limiter), 0, 1},
+};
+
+/* Older versions stored on/off values and the filter strength without the
+ * offset; a value that only makes sense without it is read that way. */
+static int ini_read_value(const WCHAR *section, const WCHAR *key, int def, int lo, int hi, const WCHAR *path)
+{
+	int raw = (int)GetPrivateProfileIntW(section, key, def + 100, path);
+	if (raw - 100 >= lo && raw - 100 <= hi)
+		return raw - 100;
+	if (raw >= lo && raw <= hi)
+		return raw;
+	return def;
+}
+
+static void ini_write_int(const WCHAR *section, const WCHAR *key, int value, const WCHAR *path)
+{
+	WCHAR text[32];
+	swprintf_s(text, 32, L"%d", value);
+	WritePrivateProfileStringW(section, key, text, path);
+}
+
+/* preset == NULL: the main settings. */
+static void sound_load(struct sound *s, const WCHAR *preset_section, const WCHAR *path)
+{
+	for (size_t i = 0; i < ARRAYSIZE(sound_fields); i++) {
+		const struct sound_field *f = &sound_fields[i];
+		int *v = (int *)((char *)s + f->offset);
+		*v = ini_read_value(preset_section ? preset_section : f->section, preset_section ? f->preset_key : f->key,
+				    *v, f->lo, f->hi, path);
+	}
+}
+
+static void sound_save(const struct sound *s, const WCHAR *preset_section, const WCHAR *path)
+{
+	for (size_t i = 0; i < ARRAYSIZE(sound_fields); i++) {
+		const struct sound_field *f = &sound_fields[i];
+		const int *v = (const int *)((const char *)s + f->offset);
+		ini_write_int(preset_section ? preset_section : f->section, preset_section ? f->preset_key : f->key,
+			      *v + 100, path);
+	}
+}
+
 static void settings_load(struct settings *s)
 {
 	WCHAR path[MAX_PATH];
@@ -166,24 +306,12 @@ static void settings_load(struct settings *s)
 	GetPrivateProfileStringW(L"audio", L"input", L"", s->input_id, EN_DEV_ID_LEN, path);
 	GetPrivateProfileStringW(L"audio", L"output", L"", s->output_id, EN_DEV_ID_LEN, path);
 	s->input_channel = clamp_int((int)GetPrivateProfileIntW(L"audio", L"channel", s->input_channel, path), 0, 40);
-	s->enabled = GetPrivateProfileIntW(L"filter", L"enabled", s->enabled, path) != 0;
-	s->atten = clamp_int((int)GetPrivateProfileIntW(L"filter", L"strength", s->atten, path), ATTEN_MIN, ATTEN_MAX);
-	s->post_filter = GetPrivateProfileIntW(L"filter", L"post_filter", s->post_filter, path) != 0;
-	s->eq_enabled = GetPrivateProfileIntW(L"eq", L"enabled", s->eq_enabled, path) != 0;
-	s->eq_low_cut = GetPrivateProfileIntW(L"eq", L"low_cut", s->eq_low_cut, path) != 0;
-	s->bass = clamp_int((int)GetPrivateProfileIntW(L"eq", L"bass", s->bass + 100, path) - 100, -EQ_RANGE, EQ_RANGE);
-	s->low_mid = clamp_int((int)GetPrivateProfileIntW(L"eq", L"low_mid", s->low_mid + 100, path) - 100, -EQ_RANGE, EQ_RANGE);
-	s->presence = clamp_int((int)GetPrivateProfileIntW(L"eq", L"presence", s->presence + 100, path) - 100, -EQ_RANGE, EQ_RANGE);
-	s->treble = clamp_int((int)GetPrivateProfileIntW(L"eq", L"treble", s->treble + 100, path) - 100, -EQ_RANGE, EQ_RANGE);
+	sound_load(&s->snd, NULL, path);
+	GetPrivateProfileStringW(L"app", L"preset", L"", s->preset, 64, path);
+	s->hotkey_mode = clamp_int((int)GetPrivateProfileIntW(L"hotkey", L"mode", s->hotkey_mode, path), HOTKEY_OFF, HOTKEY_PTT);
+	s->hotkey = clamp_int((int)GetPrivateProfileIntW(L"hotkey", L"key", s->hotkey, path), 0, 0xFFFF);
 	s->autostart = GetPrivateProfileIntW(L"app", L"autostart", s->autostart, path) != 0;
 	s->auto_update = GetPrivateProfileIntW(L"app", L"auto_update", s->auto_update, path) != 0;
-}
-
-static void ini_write_int(const WCHAR *section, const WCHAR *key, int value, const WCHAR *path)
-{
-	WCHAR text[32];
-	swprintf_s(text, 32, L"%d", value);
-	WritePrivateProfileStringW(section, key, text, path);
 }
 
 static void settings_save(const struct settings *s)
@@ -194,17 +322,10 @@ static void settings_save(const struct settings *s)
 	WritePrivateProfileStringW(L"audio", L"input", s->input_id, path);
 	WritePrivateProfileStringW(L"audio", L"output", s->output_id, path);
 	ini_write_int(L"audio", L"channel", s->input_channel, path);
-	ini_write_int(L"filter", L"enabled", s->enabled, path);
-	ini_write_int(L"filter", L"strength", s->atten, path);
-	ini_write_int(L"filter", L"post_filter", s->post_filter, path);
-	ini_write_int(L"eq", L"enabled", s->eq_enabled, path);
-	ini_write_int(L"eq", L"low_cut", s->eq_low_cut, path);
-	/* Stored with an offset of 100 so the INI reader (which only handles
-	 * non-negative numbers) can read them back. */
-	ini_write_int(L"eq", L"bass", s->bass + 100, path);
-	ini_write_int(L"eq", L"low_mid", s->low_mid + 100, path);
-	ini_write_int(L"eq", L"presence", s->presence + 100, path);
-	ini_write_int(L"eq", L"treble", s->treble + 100, path);
+	sound_save(&s->snd, NULL, path);
+	WritePrivateProfileStringW(L"app", L"preset", s->preset, path);
+	ini_write_int(L"hotkey", L"mode", s->hotkey_mode, path);
+	ini_write_int(L"hotkey", L"key", s->hotkey, path);
 	ini_write_int(L"app", L"autostart", s->autostart, path);
 	ini_write_int(L"app", L"auto_update", s->auto_update, path);
 }
@@ -264,6 +385,25 @@ static struct app {
 	HWND eq_slider[4], eq_value[4];
 	HWND meter_in, meter_out;
 	HWND autostart_check, status;
+	HWND gate_check, gate_slider, gate_value;
+	HWND comp_check, comp_slider, comp_value, makeup_slider, makeup_value;
+	HWND limiter_check;
+	HWND mute_button, hotkey_mode_combo, hotkey_ctrl, hotkey_label;
+	HWND preset_combo, preset_delete;
+	HWND test_record, test_original, test_filtered, test_stop, test_label;
+	HICON icon_muted;
+
+	BOOL muted;           /* switched off by the user (button, hotkey, Stream Deck) */
+	BOOL ptt_key;         /* push-to-talk hotkey held */
+	BOOL ptt_remote;      /* push-to-talk key on the Stream Deck held */
+	BOOL ptt_restore_mute;
+	BOOL hotkey_failed;
+	BOOL sent_muted;      /* last mute state given to the core */
+
+	float *test_samples;  /* recorded microphone, TEST_SECONDS long */
+	size_t test_frames;
+	BOOL test_recording;
+	BOOL test_rendering;
 	HWND auto_update_check, version_label, update_button;
 
 	struct en_release available; /* newer release found by the last check */
@@ -294,15 +434,24 @@ static struct en_core_params make_params(void)
 {
 	struct en_core_params p;
 	en_core_default_params(&p);
-	p.enabled = A.cfg.enabled;
-	p.atten_db = (float)A.cfg.atten;
-	p.post_filter = A.cfg.post_filter ? 0.02f : 0.0f;
-	p.eq.enabled = A.cfg.eq_enabled;
-	p.eq.low_cut = A.cfg.eq_low_cut;
-	p.eq.bass_db = A.cfg.bass;
-	p.eq.low_mid_db = A.cfg.low_mid;
-	p.eq.presence_db = A.cfg.presence;
-	p.eq.treble_db = A.cfg.treble;
+	p.enabled = A.cfg.snd.enabled;
+	p.atten_db = (float)A.cfg.snd.atten;
+	p.post_filter = A.cfg.snd.post_filter ? 0.02f : 0.0f;
+	p.eq.enabled = A.cfg.snd.eq_enabled;
+	p.eq.low_cut = A.cfg.snd.eq_low_cut;
+	p.eq.bass_db = A.cfg.snd.bass;
+	p.eq.low_mid_db = A.cfg.snd.low_mid;
+	p.eq.presence_db = A.cfg.snd.presence;
+	p.eq.treble_db = A.cfg.snd.treble;
+	p.dyn.gate = A.cfg.snd.gate;
+	p.dyn.gate_threshold_db = (float)A.cfg.snd.gate_db;
+	p.dyn.comp = A.cfg.snd.comp;
+	/* One "strength" knob: lower threshold and higher ratio together. */
+	p.dyn.comp_threshold_db = -12.0f - 2.4f * (float)A.cfg.snd.comp_strength;
+	p.dyn.comp_ratio = 1.5f + 0.45f * (float)A.cfg.snd.comp_strength;
+	p.dyn.comp_makeup_db = (float)A.cfg.snd.comp_makeup;
+	p.dyn.limiter = A.cfg.snd.limiter;
+	p.muted = A.sent_muted;
 	return p;
 }
 
@@ -400,10 +549,10 @@ static HWND make_slider(int x, int y, int w, int id, int lo, int hi)
 static void show_atten_text(void)
 {
 	WCHAR text[32];
-	if (A.cfg.atten >= ATTEN_MAX)
+	if (A.cfg.snd.atten >= ATTEN_MAX)
 		wcscpy_s(text, 32, TR("maximal", "maximum"));
 	else
-		swprintf_s(text, 32, L"%d dB", A.cfg.atten);
+		swprintf_s(text, 32, L"%d dB", A.cfg.snd.atten);
 	SetWindowTextW(A.atten_value, text);
 }
 
@@ -411,13 +560,13 @@ static int *eq_value_ptr(int index)
 {
 	switch (index) {
 	case 0:
-		return &A.cfg.bass;
+		return &A.cfg.snd.bass;
 	case 1:
-		return &A.cfg.low_mid;
+		return &A.cfg.snd.low_mid;
 	case 2:
-		return &A.cfg.presence;
+		return &A.cfg.snd.presence;
 	default:
-		return &A.cfg.treble;
+		return &A.cfg.snd.treble;
 	}
 }
 
@@ -430,7 +579,7 @@ static void show_eq_text(int index)
 
 static void enable_eq_controls(void)
 {
-	BOOL on = A.cfg.eq_enabled;
+	BOOL on = A.cfg.snd.eq_enabled;
 	EnableWindow(A.low_cut_check, on);
 	for (int i = 0; i < 4; i++) {
 		EnableWindow(A.eq_slider[i], on);
@@ -522,10 +671,34 @@ static void refresh_devices(void)
 	fill_device_combos();
 }
 
+static void show_dyn_text(void)
+{
+	WCHAR text[32];
+	swprintf_s(text, 32, L"%d dB", A.cfg.snd.gate_db);
+	SetWindowTextW(A.gate_value, text);
+	swprintf_s(text, 32, L"%d / %d", A.cfg.snd.comp_strength, COMP_MAX);
+	SetWindowTextW(A.comp_value, text);
+	swprintf_s(text, 32, L"%+d dB", A.cfg.snd.comp_makeup);
+	SetWindowTextW(A.makeup_value, text);
+}
+
+static void enable_dyn_controls(void)
+{
+	EnableWindow(A.gate_slider, A.cfg.snd.gate);
+	EnableWindow(A.gate_value, A.cfg.snd.gate);
+	EnableWindow(A.comp_slider, A.cfg.snd.comp);
+	EnableWindow(A.comp_value, A.cfg.snd.comp);
+	EnableWindow(A.makeup_slider, A.cfg.snd.comp);
+	EnableWindow(A.makeup_value, A.cfg.snd.comp);
+}
+
+static int A_content_height;
+
 static void create_controls(void)
 {
+	/* Left column: devices, noise filter, equalizer, meters. */
 	int y = 12;
-	const int left = 14, width = 452;
+	int left = 14, width = 452;
 
 	make_label(TR("Mikrofon (Eingang):", "Microphone (input):"), left, y, width, 18);
 	A.in_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left, y + 18, width, 240,
@@ -589,12 +762,80 @@ static void create_controls(void)
 	y += 20;
 	make_label(TR("Ausgang:", "Output:"), left, y + 1, 62, 18);
 	A.meter_out = make_control(PROGRESS_CLASSW, L"", PBS_SMOOTH, left + 64, y, width - 64, 14, ID_METER_OUT);
+	y += 26;
+
+	A.status = make_control(L"STATIC", L"", SS_LEFT, left, y, width, 36, ID_STATUS);
+	y += 40;
+	int left_bottom = y;
+
+	/* Right column: dynamics, mute, presets, test, app settings. */
+	y = 6;
+	left = 494;
+
+	make_control(L"BUTTON", TR("Lautstärke-Regelung", "Level control"), BS_GROUPBOX, left - 4, y, width + 8, 196, -1);
+	y += 22;
+	A.gate_check = make_control(L"BUTTON", TR("Noise Gate (Sprechpausen ganz stumm)", "Noise gate (silent pauses)"),
+				    BS_AUTOCHECKBOX | WS_TABSTOP, left + 10, y, width - 20, 20, ID_GATE);
+	y += 24;
+	make_label(TR("Schwelle:", "Threshold:"), left + 28, y + 3, 100, 18);
+	A.gate_slider = make_slider(left + 130, y, 242, ID_GATE_DB, GATE_MIN, GATE_MAX);
+	A.gate_value = make_label(L"", left + 380, y + 3, 70, 18);
+	y += 30;
+	A.comp_check = make_control(L"BUTTON", TR("Kompressor (gleicht laut und leise aus)", "Compressor (evens out loud and quiet)"),
+				    BS_AUTOCHECKBOX | WS_TABSTOP, left + 10, y, width - 20, 20, ID_COMP);
+	y += 24;
+	make_label(TR("Stärke:", "Strength:"), left + 28, y + 3, 100, 18);
+	A.comp_slider = make_slider(left + 130, y, 242, ID_COMP_STRENGTH, COMP_MIN, COMP_MAX);
+	A.comp_value = make_label(L"", left + 380, y + 3, 70, 18);
 	y += 28;
+	make_label(TR("Lauter machen:", "Make-up gain:"), left + 28, y + 3, 100, 18);
+	A.makeup_slider = make_slider(left + 130, y, 242, ID_COMP_MAKEUP, 0, MAKEUP_MAX);
+	A.makeup_value = make_label(L"", left + 380, y + 3, 70, 18);
+	y += 30;
+	A.limiter_check = make_control(L"BUTTON", TR("Limiter (verhindert Übersteuern)", "Limiter (prevents clipping)"),
+				       BS_AUTOCHECKBOX | WS_TABSTOP, left + 10, y, width - 20, 20, ID_LIMITER);
+	y += 36;
+
+	make_control(L"BUTTON", TR("Stummschalten", "Mute"), BS_GROUPBOX, left - 4, y, width + 8, 92, -1);
+	y += 22;
+	A.mute_button = make_control(L"BUTTON", TR("Stumm", "Mute"), BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP, left + 10, y,
+				     110, 28, ID_MUTE);
+	make_label(TR("Hotkey:", "Hotkey:"), left + 134, y + 6, 60, 18);
+	A.hotkey_mode_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left + 196, y + 2,
+					   246, 120, ID_HOTKEY_MODE);
+	y += 34;
+	make_label(TR("Taste:", "Key:"), left + 134, y + 4, 60, 18);
+	A.hotkey_ctrl = make_control(HOTKEY_CLASSW, L"", WS_BORDER | WS_TABSTOP, left + 196, y, 246, 24, ID_HOTKEY);
+	A.hotkey_label = make_label(L"", left + 10, y + 4, 120, 18);
+	y += 42;
+
+	make_control(L"BUTTON", TR("Presets", "Presets"), BS_GROUPBOX, left - 4, y, width + 8, 62, -1);
+	y += 24;
+	A.preset_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP, left + 10, y,
+				      220, 240, ID_PRESET_COMBO);
+	make_control(L"BUTTON", TR("Speichern", "Save"), BS_PUSHBUTTON | WS_TABSTOP, left + 240, y - 1, 96, 26, ID_PRESET_SAVE);
+	A.preset_delete = make_control(L"BUTTON", TR("Löschen", "Delete"), BS_PUSHBUTTON | WS_TABSTOP, left + 344, y - 1,
+				       98, 26, ID_PRESET_DELETE);
+	y += 44;
+
+	make_control(L"BUTTON", TR("Vorher / Nachher anhören", "Before / after test"), BS_GROUPBOX, left - 4, y, width + 8, 84, -1);
+	y += 22;
+	A.test_record = make_control(L"BUTTON", TR("5 s aufnehmen", "Record 5 s"), BS_PUSHBUTTON | WS_TABSTOP, left + 10, y,
+				     118, 26, ID_TEST_RECORD);
+	A.test_original = make_control(L"BUTTON", TR("Original", "Original"), BS_PUSHBUTTON | WS_TABSTOP, left + 134, y, 96, 26,
+				       ID_TEST_ORIGINAL);
+	A.test_filtered = make_control(L"BUTTON", TR("Gefiltert", "Filtered"), BS_PUSHBUTTON | WS_TABSTOP, left + 236, y, 96,
+				       26, ID_TEST_FILTERED);
+	A.test_stop = make_control(L"BUTTON", L"Stop", BS_PUSHBUTTON | WS_TABSTOP, left + 338, y, 104, 26, ID_TEST_STOP);
+	y += 30;
+	A.test_label = make_label(TR("Aufnehmen, dann vergleichen (über den Standard-Lautsprecher).",
+				     "Record, then compare (plays on the default speakers)."),
+				  left + 10, y + 2, width - 20, 18);
+	y += 38;
 
 	A.autostart_check = make_control(L"BUTTON", TR("Mit Windows starten (im Hintergrund)", "Start with Windows (in the background)"),
 					 BS_AUTOCHECKBOX | WS_TABSTOP, left, y, width, 20, ID_AUTOSTART);
-	y += 28;
-
+	y += 26;
 	A.auto_update_check = make_control(L"BUTTON", TR("Automatisch nach Updates suchen", "Check for updates automatically"),
 					   BS_AUTOCHECKBOX | WS_TABSTOP, left, y, width, 20, ID_AUTO_UPDATE);
 	y += 28;
@@ -606,10 +847,15 @@ static void create_controls(void)
 				       left + 250, y, width - 250, 26, ID_UPDATE_BUTTON);
 	y += 38;
 
-	A.status = make_control(L"STATIC", L"", SS_LEFT, left, y, width, 36, ID_STATUS);
+	A_content_height = y > left_bottom ? y : left_bottom;
 
 	SendMessageW(A.meter_in, PBM_SETRANGE32, 0, 100);
 	SendMessageW(A.meter_out, PBM_SETRANGE32, 0, 100);
+
+	SendMessageW(A.hotkey_mode_combo, CB_ADDSTRING, 0, (LPARAM)TR("Aus", "Off"));
+	SendMessageW(A.hotkey_mode_combo, CB_ADDSTRING, 0, (LPARAM)TR("Stumm an/aus", "Toggle mute"));
+	SendMessageW(A.hotkey_mode_combo, CB_ADDSTRING, 0, (LPARAM)TR("Push-to-Talk (gedrückt halten)", "Push-to-talk (hold)"));
+	SendMessageW(A.preset_combo, CB_LIMITTEXT, 40, 0);
 
 	/* Font */
 	NONCLIENTMETRICSW ncm;
@@ -623,22 +869,41 @@ static void create_controls(void)
 	}
 }
 
+static void show_test_state(void);
+static void fill_preset_combo(void);
+
 /* Shows the settings in the controls. */
 static void load_controls(void)
 {
-	SendMessageW(A.enabled_check, BM_SETCHECK, A.cfg.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(A.atten_slider, TBM_SETPOS, TRUE, A.cfg.atten);
+	const struct sound *snd = &A.cfg.snd;
+	SendMessageW(A.enabled_check, BM_SETCHECK, snd->enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.atten_slider, TBM_SETPOS, TRUE, snd->atten);
 	show_atten_text();
-	SendMessageW(A.post_check, BM_SETCHECK, A.cfg.post_filter ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(A.eq_check, BM_SETCHECK, A.cfg.eq_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(A.low_cut_check, BM_SETCHECK, A.cfg.eq_low_cut ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.post_check, BM_SETCHECK, snd->post_filter ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.eq_check, BM_SETCHECK, snd->eq_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.low_cut_check, BM_SETCHECK, snd->eq_low_cut ? BST_CHECKED : BST_UNCHECKED, 0);
 	for (int i = 0; i < 4; i++) {
 		SendMessageW(A.eq_slider[i], TBM_SETPOS, TRUE, *eq_value_ptr(i));
 		show_eq_text(i);
 	}
+	SendMessageW(A.gate_check, BM_SETCHECK, snd->gate ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.gate_slider, TBM_SETPOS, TRUE, snd->gate_db);
+	SendMessageW(A.comp_check, BM_SETCHECK, snd->comp ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.comp_slider, TBM_SETPOS, TRUE, snd->comp_strength);
+	SendMessageW(A.makeup_slider, TBM_SETPOS, TRUE, snd->comp_makeup);
+	SendMessageW(A.limiter_check, BM_SETCHECK, snd->limiter ? BST_CHECKED : BST_UNCHECKED, 0);
+	show_dyn_text();
+
+	SendMessageW(A.hotkey_mode_combo, CB_SETCURSEL, (WPARAM)A.cfg.hotkey_mode, 0);
+	SendMessageW(A.hotkey_ctrl, HKM_SETHOTKEY, (WPARAM)A.cfg.hotkey, 0);
+	EnableWindow(A.hotkey_ctrl, A.cfg.hotkey_mode != HOTKEY_OFF);
+
 	SendMessageW(A.autostart_check, BM_SETCHECK, A.cfg.autostart ? BST_CHECKED : BST_UNCHECKED, 0);
 	SendMessageW(A.auto_update_check, BM_SETCHECK, A.cfg.auto_update ? BST_CHECKED : BST_UNCHECKED, 0);
 	enable_eq_controls();
+	enable_dyn_controls();
+	fill_preset_combo();
+	show_test_state();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -654,8 +919,9 @@ static void tray_update(DWORD message)
 	nid.uID = TRAY_ID;
 	nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
 	nid.uCallbackMessage = WM_APP_TRAY;
-	nid.hIcon = A.icon_small;
-	swprintf_s(nid.szTip, ARRAYSIZE(nid.szTip), L"EasyNoise - %ls", A.cfg.enabled ? TR("an", "on") : TR("aus", "off"));
+	nid.hIcon = A.sent_muted && A.icon_muted ? A.icon_muted : A.icon_small;
+	swprintf_s(nid.szTip, ARRAYSIZE(nid.szTip), L"EasyNoise - %ls%ls", A.cfg.snd.enabled ? TR("an", "on") : TR("aus", "off"),
+		   A.sent_muted ? TR(", stumm", ", muted") : L"");
 	Shell_NotifyIconW(message, &nid);
 }
 
@@ -676,14 +942,555 @@ static void show_window(void)
 	SetForegroundWindow(A.hwnd);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Presets                                                                   */
+/* ------------------------------------------------------------------------- */
+
+#define MAX_PRESETS 40
+#define BUILTIN_PRESETS 5
+#define PRESET_PREFIX L"preset:"
+
+static const WCHAR *builtin_name(int i)
+{
+	static const WCHAR *de[BUILTIN_PRESETS] = {L"Standard", L"Natürlich", L"Warm", L"Klar", L"Podcast"};
+	static const WCHAR *en[BUILTIN_PRESETS] = {L"Standard", L"Natural", L"Warm", L"Clear", L"Podcast"};
+	return g_german ? de[i] : en[i];
+}
+
+static void builtin_sound(int i, struct sound *s)
+{
+	sound_defaults(s);
+	switch (i) {
+	case 1: /* gentle filter, nothing else */
+		s->atten = 24;
+		s->post_filter = FALSE;
+		break;
+	case 2: /* fuller voice */
+		s->eq_enabled = TRUE;
+		s->bass = 4;
+		s->low_mid = -1;
+		s->presence = 1;
+		s->treble = 0;
+		s->comp = TRUE;
+		s->comp_strength = 4;
+		s->comp_makeup = 5;
+		break;
+	case 3: /* clear, present voice */
+		s->eq_enabled = TRUE;
+		s->bass = 0;
+		s->low_mid = -3;
+		s->presence = 4;
+		s->treble = 3;
+		s->comp = TRUE;
+		s->comp_strength = 4;
+		s->comp_makeup = 5;
+		break;
+	case 4: /* broadcast style: strong compression, gate */
+		s->eq_enabled = TRUE;
+		s->bass = 3;
+		s->low_mid = -3;
+		s->presence = 3;
+		s->treble = 2;
+		s->gate = TRUE;
+		s->gate_db = -50;
+		s->comp = TRUE;
+		s->comp_strength = 7;
+		s->comp_makeup = 8;
+		break;
+	default:
+		break;
+	}
+}
+
+/* Names of all presets: the built-in ones first, then the user's. */
+static int preset_names(WCHAR names[][64], int max)
+{
+	int n = 0;
+	for (int i = 0; i < BUILTIN_PRESETS && n < max; i++)
+		wcscpy_s(names[n++], 64, builtin_name(i));
+
+	WCHAR path[MAX_PATH];
+	settings_path(path, MAX_PATH);
+	WCHAR *buf = calloc(16384, sizeof(WCHAR));
+	if (!buf)
+		return n;
+	DWORD len = GetPrivateProfileSectionNamesW(buf, 16384, path);
+	const size_t plen = wcslen(PRESET_PREFIX);
+	for (WCHAR *p = buf; len && *p && n < max; p += wcslen(p) + 1)
+		if (wcsncmp(p, PRESET_PREFIX, plen) == 0 && p[plen])
+			wcsncpy_s(names[n++], 64, p + plen, _TRUNCATE);
+	free(buf);
+	return n;
+}
+
+static int builtin_index(const WCHAR *name)
+{
+	for (int i = 0; i < BUILTIN_PRESETS; i++)
+		if (_wcsicmp(name, builtin_name(i)) == 0)
+			return i;
+	return -1;
+}
+
+static BOOL preset_get(const WCHAR *name, struct sound *s)
+{
+	int b = builtin_index(name);
+	if (b >= 0) {
+		builtin_sound(b, s);
+		return TRUE;
+	}
+	WCHAR path[MAX_PATH], section[96], probe[8];
+	settings_path(path, MAX_PATH);
+	swprintf_s(section, 96, PRESET_PREFIX L"%ls", name);
+	if (GetPrivateProfileStringW(section, L"filter", L"", probe, 8, path) == 0)
+		return FALSE;
+	sound_defaults(s);
+	sound_load(s, section, path);
+	return TRUE;
+}
+
+static void fill_preset_combo(void)
+{
+	static WCHAR names[MAX_PRESETS][64];
+	int n = preset_names(names, MAX_PRESETS);
+	SendMessageW(A.preset_combo, CB_RESETCONTENT, 0, 0);
+	for (int i = 0; i < n; i++)
+		SendMessageW(A.preset_combo, CB_ADDSTRING, 0, (LPARAM)names[i]);
+	SetWindowTextW(A.preset_combo, A.cfg.preset);
+	EnableWindow(A.preset_delete, A.cfg.preset[0] && builtin_index(A.cfg.preset) < 0);
+}
+
+static void sound_changed(void);
+static LRESULT on_command(WPARAM wparam, LPARAM lparam);
+
+static void apply_preset(const WCHAR *name)
+{
+	struct sound snd;
+	if (!preset_get(name, &snd))
+		return;
+	A.cfg.snd = snd;
+	wcsncpy_s(A.cfg.preset, 64, name, _TRUNCATE);
+	load_controls();
+	sound_changed();
+	en_log(L"preset: %ls", name);
+}
+
+static void preset_save_current(void)
+{
+	WCHAR name[64];
+	GetWindowTextW(A.preset_combo, name, 64);
+	/* No brackets or line breaks in INI section names. */
+	for (WCHAR *c = name; *c; c++)
+		if (*c == L'[' || *c == L']' || *c < 32)
+			*c = L' ';
+	WCHAR *start = name;
+	while (*start == L' ')
+		start++;
+	size_t len = wcslen(start);
+	while (len && start[len - 1] == L' ')
+		start[--len] = 0;
+	if (!*start) {
+		MessageBoxW(A.hwnd, TR("Bitte erst oben einen Namen für das Preset eintippen.", "Type a name for the preset first."),
+			    L"EasyNoise", MB_OK | MB_ICONINFORMATION);
+		SetFocus(A.preset_combo);
+		return;
+	}
+	if (builtin_index(start) >= 0) {
+		MessageBoxW(A.hwnd, TR("Die mitgelieferten Presets können nicht überschrieben werden. Bitte einen anderen Namen wählen.",
+				       "Built-in presets cannot be overwritten. Please choose another name."),
+			    L"EasyNoise", MB_OK | MB_ICONINFORMATION);
+		return;
+	}
+	WCHAR path[MAX_PATH], section[96];
+	settings_path(path, MAX_PATH);
+	swprintf_s(section, 96, PRESET_PREFIX L"%ls", start);
+	sound_save(&A.cfg.snd, section, path);
+	wcsncpy_s(A.cfg.preset, 64, start, _TRUNCATE);
+	schedule_save();
+	fill_preset_combo();
+	WCHAR text[160];
+	swprintf_s(text, 160, TR("Preset \"%ls\" gespeichert.", "Preset \"%ls\" saved."), start);
+	set_status(text);
+}
+
+static void preset_delete_current(void)
+{
+	WCHAR name[64];
+	GetWindowTextW(A.preset_combo, name, 64);
+	if (!name[0] || builtin_index(name) >= 0)
+		return;
+	WCHAR text[200];
+	swprintf_s(text, 200, TR("Preset \"%ls\" löschen?", "Delete preset \"%ls\"?"), name);
+	if (MessageBoxW(A.hwnd, text, L"EasyNoise", MB_YESNO | MB_ICONQUESTION) != IDYES)
+		return;
+	WCHAR path[MAX_PATH], section[96];
+	settings_path(path, MAX_PATH);
+	swprintf_s(section, 96, PRESET_PREFIX L"%ls", name);
+	WritePrivateProfileStringW(section, NULL, NULL, path);
+	if (_wcsicmp(A.cfg.preset, name) == 0)
+		A.cfg.preset[0] = 0;
+	schedule_save();
+	fill_preset_combo();
+}
+
+/* Stream Deck "next preset": cycles through all presets. */
+static void next_preset(void)
+{
+	static WCHAR names[MAX_PRESETS][64];
+	int n = preset_names(names, MAX_PRESETS);
+	if (n <= 0)
+		return;
+	int cur = -1;
+	for (int i = 0; i < n; i++)
+		if (_wcsicmp(names[i], A.cfg.preset) == 0)
+			cur = i;
+	apply_preset(names[(cur + 1) % n]);
+	WCHAR text[120];
+	swprintf_s(text, 120, L"Preset: %ls", A.cfg.preset);
+	set_status(text);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Mute, hotkey, push-to-talk                                                */
+/* ------------------------------------------------------------------------- */
+
+static BOOL effective_muted(void)
+{
+	if (A.muted)
+		return TRUE;
+	if (A.cfg.hotkey_mode == HOTKEY_PTT)
+		return !(A.ptt_key || A.ptt_remote);
+	return FALSE;
+}
+
+/* Brings the core, the button and the tray icon in line with the state. */
+static void update_mute(void)
+{
+	BOOL m = effective_muted();
+	SendMessageW(A.mute_button, BM_SETCHECK, A.muted ? BST_CHECKED : BST_UNCHECKED, 0);
+	if (m == A.sent_muted)
+		return;
+	A.sent_muted = m;
+	push_params();
+	tray_update(NIM_MODIFY);
+	en_log(m ? L"muted" : L"unmuted");
+}
+
+static void set_muted(BOOL m)
+{
+	A.muted = m;
+	update_mute();
+}
+
+static UINT hotkey_modifiers(int hk)
+{
+	BYTE f = HIBYTE((WORD)hk);
+	UINT m = 0;
+	if (f & HOTKEYF_ALT)
+		m |= MOD_ALT;
+	if (f & HOTKEYF_CONTROL)
+		m |= MOD_CONTROL;
+	if (f & HOTKEYF_SHIFT)
+		m |= MOD_SHIFT;
+	return m;
+}
+
+static void show_hotkey_state(void)
+{
+	const WCHAR *text = L"";
+	if (A.cfg.hotkey_mode != HOTKEY_OFF && !LOBYTE((WORD)A.cfg.hotkey))
+		text = TR("Taste wählen →", "Pick a key →");
+	else if (A.hotkey_failed)
+		text = TR("Taste schon belegt!", "Key already in use!");
+	else if (A.cfg.hotkey_mode == HOTKEY_PTT)
+		text = A.ptt_key ? TR("Sprechen ...", "Talking ...") : TR("Taste halten", "Hold the key");
+	SetWindowTextW(A.hotkey_label, text);
+}
+
+/* Registers the hotkey for the current mode. */
+static void hotkey_apply(void)
+{
+	UnregisterHotKey(A.hwnd, HOTKEY_ID);
+	KillTimer(A.hwnd, TIMER_PTT);
+	A.hotkey_failed = FALSE;
+	A.ptt_key = FALSE;
+	const UINT vk = LOBYTE((WORD)A.cfg.hotkey);
+	if (vk && A.cfg.hotkey_mode == HOTKEY_TOGGLE) {
+		if (!RegisterHotKey(A.hwnd, HOTKEY_ID, hotkey_modifiers(A.cfg.hotkey) | MOD_NOREPEAT, vk)) {
+			A.hotkey_failed = TRUE;
+			en_log(L"hotkey could not be registered (%lu)", GetLastError());
+		}
+	} else if (A.cfg.hotkey_mode == HOTKEY_PTT) {
+		/* Held keys are watched directly; works in games too. */
+		SetTimer(A.hwnd, TIMER_PTT, PTT_POLL_MS, NULL);
+	}
+	show_hotkey_state();
+	update_mute();
+}
+
+/* The hotkey field reports changes with EN_CHANGE; this also catches a
+ * change that came without it. */
+static void check_hotkey_ctrl(void)
+{
+	int hk = (int)(WORD)SendMessageW(A.hotkey_ctrl, HKM_GETHOTKEY, 0, 0);
+	if (hk != A.cfg.hotkey && GetFocus() != A.hotkey_ctrl) {
+		A.cfg.hotkey = hk;
+		hotkey_apply();
+		schedule_save();
+	}
+}
+
+static BOOL key_down(int vk)
+{
+	return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+
+static void poll_ptt(void)
+{
+	const int vk = LOBYTE((WORD)A.cfg.hotkey);
+	BOOL held = FALSE;
+	if (vk) {
+		const UINT mods = hotkey_modifiers(A.cfg.hotkey);
+		held = key_down(vk) && (!(mods & MOD_CONTROL) || key_down(VK_CONTROL)) &&
+		       (!(mods & MOD_ALT) || key_down(VK_MENU)) && (!(mods & MOD_SHIFT) || key_down(VK_SHIFT));
+	}
+	if (held != A.ptt_key) {
+		A.ptt_key = held;
+		update_mute();
+		show_hotkey_state();
+	}
+}
+
+/* Remote control by the Stream Deck plugin. */
+static LRESULT on_remote(WPARAM command)
+{
+	switch (command) {
+	case REMOTE_TOGGLE_MUTE:
+		set_muted(!A.muted);
+		break;
+	case REMOTE_PTT_DOWN:
+		/* Talk while the key is held; outside the push-to-talk mode the
+		 * key lifts a mute for as long as it is held. */
+		A.ptt_remote = TRUE;
+		if (A.cfg.hotkey_mode != HOTKEY_PTT) {
+			A.ptt_restore_mute = TRUE;
+			A.muted = FALSE;
+		}
+		update_mute();
+		break;
+	case REMOTE_PTT_UP:
+		A.ptt_remote = FALSE;
+		if (A.ptt_restore_mute && A.cfg.hotkey_mode != HOTKEY_PTT)
+			A.muted = TRUE;
+		A.ptt_restore_mute = FALSE;
+		update_mute();
+		break;
+	case REMOTE_TOGGLE_FILTER:
+		on_command(MAKEWPARAM(ID_TRAY_TOGGLE, 0), 0);
+		break;
+	case REMOTE_NEXT_PRESET:
+		next_preset();
+		break;
+	default:
+		break;
+	}
+	LRESULT state = STATE_ALIVE;
+	if (effective_muted())
+		state |= STATE_MUTED;
+	if (A.cfg.snd.enabled)
+		state |= STATE_FILTER;
+	if (A.cfg.hotkey_mode == HOTKEY_PTT)
+		state |= STATE_PTT_MODE;
+	if (A.ptt_key || A.ptt_remote)
+		state |= STATE_TALKING;
+	return state;
+}
+
+/* So the Stream Deck plugin can start EasyNoise when it is not running. */
+static void register_path(void)
+{
+	HKEY key;
+	if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Easywipe91\\EasyNoise", 0, NULL, 0, KEY_SET_VALUE, NULL, &key,
+			    NULL) != ERROR_SUCCESS)
+		return;
+	WCHAR exe[MAX_PATH];
+	DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+	if (n > 0 && n < MAX_PATH)
+		RegSetValueExW(key, L"Path", 0, REG_SZ, (const BYTE *)exe, (DWORD)((wcslen(exe) + 1) * sizeof(WCHAR)));
+	RegCloseKey(key);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Before/after test                                                         */
+/* ------------------------------------------------------------------------- */
+
+struct render_job {
+	struct en_core_params params;
+	float *in;
+	float *out;
+	size_t frames;
+	BOOL ok;
+};
+
+static void show_test_state(void)
+{
+	const BOOL busy = A.test_recording || A.test_rendering;
+	EnableWindow(A.test_record, !busy);
+	EnableWindow(A.test_original, !busy && A.test_samples);
+	EnableWindow(A.test_filtered, !busy && A.test_samples);
+	EnableWindow(A.test_stop, en_play_active());
+}
+
+static void test_record(void)
+{
+	if (!A.core || !A.engine || en_engine_state(A.engine) != EN_ENGINE_RUNNING) {
+		MessageBoxW(A.hwnd, TR("Der Test braucht ein laufendes Mikrofon. Bitte oben Mikrofon und Ausgabe wählen.",
+				       "The test needs a running microphone. Please choose microphone and output above."),
+			    L"EasyNoise", MB_OK | MB_ICONINFORMATION);
+		return;
+	}
+	en_play_stop();
+	if (!en_core_record_start(A.core, TEST_SECONDS * en_core_sample_rate(A.core)))
+		return;
+	A.test_recording = TRUE;
+	SetWindowTextW(A.test_label, TR("Aufnahme läuft - sprich jetzt normal ...", "Recording - talk normally now ..."));
+	show_test_state();
+}
+
+/* Called by the tick: progress of a running recording. */
+static void test_tick(void)
+{
+	if (A.test_recording && A.core) {
+		bool done = false;
+		size_t got = en_core_record_progress(A.core, &done);
+		if (done) {
+			size_t n = 0;
+			float *rec = en_core_record_take(A.core, &n);
+			A.test_recording = FALSE;
+			if (rec) {
+				free(A.test_samples);
+				A.test_samples = rec;
+				A.test_frames = n;
+				SetWindowTextW(A.test_label, TR("Fertig. Jetzt \"Original\" und \"Gefiltert\" vergleichen.",
+								"Done. Now compare \"Original\" and \"Filtered\"."));
+			}
+			show_test_state();
+		} else {
+			WCHAR text[120];
+			size_t rate = en_core_sample_rate(A.core);
+			swprintf_s(text, 120, TR("Aufnahme läuft - sprich jetzt normal ... %zu s", "Recording - talk normally now ... %zu s"),
+				   TEST_SECONDS - (rate ? got / rate : 0));
+			SetWindowTextW(A.test_label, text);
+		}
+		if (!A.engine && A.test_recording) {
+			en_core_record_cancel(A.core);
+			A.test_recording = FALSE;
+			show_test_state();
+		}
+	}
+	if (IsWindowEnabled(A.test_stop) != en_play_active())
+		show_test_state();
+}
+
+static DWORD WINAPI render_proc(LPVOID param)
+{
+	struct render_job *job = param;
+	job->ok = en_core_render(&job->params, job->in, job->out, job->frames);
+	if (!PostMessageW(A.hwnd, WM_APP_RENDERED, 0, (LPARAM)job)) {
+		free(job->in);
+		free(job->out);
+		free(job);
+	}
+	return 0;
+}
+
+static void test_play(BOOL filtered)
+{
+	if (!A.test_samples || A.test_rendering)
+		return;
+	const size_t rate = A.core ? en_core_sample_rate(A.core) : 48000;
+	if (!filtered) {
+		en_play_start(A.test_samples, A.test_frames, rate);
+		SetWindowTextW(A.test_label, TR("Spiele das Original ...", "Playing the original ..."));
+		show_test_state();
+		return;
+	}
+	struct render_job *job = calloc(1, sizeof(*job));
+	if (!job)
+		return;
+	job->params = make_params();
+	job->frames = A.test_frames;
+	job->in = malloc(A.test_frames * sizeof(float));
+	job->out = malloc(A.test_frames * sizeof(float));
+	if (!job->in || !job->out) {
+		free(job->in);
+		free(job->out);
+		free(job);
+		return;
+	}
+	memcpy(job->in, A.test_samples, A.test_frames * sizeof(float));
+	en_play_stop();
+	A.test_rendering = TRUE;
+	SetWindowTextW(A.test_label, TR("Berechne die gefilterte Version ...", "Filtering the recording ..."));
+	show_test_state();
+	HANDLE t = CreateThread(NULL, 0, render_proc, job, 0, NULL);
+	if (!t) {
+		A.test_rendering = FALSE;
+		free(job->in);
+		free(job->out);
+		free(job);
+		show_test_state();
+		return;
+	}
+	CloseHandle(t);
+}
+
+static void on_rendered(struct render_job *job)
+{
+	A.test_rendering = FALSE;
+	if (job->ok) {
+		en_play_start(job->out, job->frames, A.core ? en_core_sample_rate(A.core) : 48000);
+		SetWindowTextW(A.test_label, TR("Spiele die gefilterte Version (aktuelle Einstellungen) ...",
+						"Playing the filtered version (current settings) ..."));
+	} else {
+		SetWindowTextW(A.test_label, TR("Filtern fehlgeschlagen.", "Filtering failed."));
+	}
+	free(job->in);
+	free(job->out);
+	free(job);
+	show_test_state();
+}
+
+/* ------------------------------------------------------------------------- */
+/* Tray menu                                                                 */
+/* ------------------------------------------------------------------------- */
+
+static WCHAR g_tray_presets[MAX_PRESETS][64];
+static int g_tray_preset_count;
+
 static void tray_menu(void)
 {
 	HMENU menu = CreatePopupMenu();
-	if (!menu)
+	HMENU presets = CreatePopupMenu();
+	if (!menu || !presets) {
+		if (menu)
+			DestroyMenu(menu);
+		if (presets)
+			DestroyMenu(presets);
 		return;
+	}
+	g_tray_preset_count = preset_names(g_tray_presets, MAX_PRESETS);
+	for (int i = 0; i < g_tray_preset_count; i++)
+		AppendMenuW(presets, MF_STRING | (_wcsicmp(g_tray_presets[i], A.cfg.preset) == 0 ? MF_CHECKED : 0),
+			    ID_TRAY_PRESET + i, g_tray_presets[i]);
+
 	AppendMenuW(menu, MF_STRING, ID_TRAY_OPEN, TR("Öffnen", "Open"));
-	AppendMenuW(menu, MF_STRING | (A.cfg.enabled ? MF_CHECKED : 0), ID_TRAY_TOGGLE,
-		    TR("Rauschunterdrückung aktiv", "Noise suppression on"));
+	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(menu, MF_STRING | (A.muted ? MF_CHECKED : 0), ID_TRAY_MUTE, TR("Stumm", "Mute"));
+	AppendMenuW(menu, MF_STRING | (A.cfg.snd.enabled ? MF_CHECKED : 0), ID_TRAY_TOGGLE,
+		    TR("Rauschunterdrückung", "Noise suppression"));
+	AppendMenuW(menu, MF_STRING | (A.cfg.snd.eq_enabled ? MF_CHECKED : 0), ID_TRAY_EQ, TR("Equalizer", "Equalizer"));
+	AppendMenuW(menu, MF_STRING | (A.cfg.snd.comp ? MF_CHECKED : 0), ID_TRAY_COMP, TR("Kompressor", "Compressor"));
+	AppendMenuW(menu, MF_POPUP, (UINT_PTR)presets, TR("Preset", "Preset"));
 	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
 	AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, TR("Beenden", "Exit"));
 
@@ -692,7 +1499,7 @@ static void tray_menu(void)
 	SetForegroundWindow(A.hwnd);
 	TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, A.hwnd, NULL);
 	PostMessageW(A.hwnd, WM_NULL, 0, 0);
-	DestroyMenu(menu);
+	DestroyMenu(menu); /* also destroys the submenu */
 }
 
 /* ------------------------------------------------------------------------- */
@@ -826,10 +1633,10 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 	case ID_TRAY_TOGGLE:
 		if (id == ID_TRAY_TOGGLE || code == BN_CLICKED) {
 			if (id == ID_TRAY_TOGGLE)
-				A.cfg.enabled = !A.cfg.enabled;
+				A.cfg.snd.enabled = !A.cfg.snd.enabled;
 			else
-				A.cfg.enabled = SendMessageW(A.enabled_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
-			SendMessageW(A.enabled_check, BM_SETCHECK, A.cfg.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+				A.cfg.snd.enabled = SendMessageW(A.enabled_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			SendMessageW(A.enabled_check, BM_SETCHECK, A.cfg.snd.enabled ? BST_CHECKED : BST_UNCHECKED, 0);
 			push_params();
 			tray_update(NIM_MODIFY);
 			schedule_save();
@@ -837,14 +1644,14 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 		break;
 	case ID_POST_FILTER:
 		if (code == BN_CLICKED) {
-			A.cfg.post_filter = SendMessageW(A.post_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			A.cfg.snd.post_filter = SendMessageW(A.post_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
 			push_params();
 			schedule_save();
 		}
 		break;
 	case ID_EQ_ENABLED:
 		if (code == BN_CLICKED) {
-			A.cfg.eq_enabled = SendMessageW(A.eq_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			A.cfg.snd.eq_enabled = SendMessageW(A.eq_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
 			enable_eq_controls();
 			push_params();
 			schedule_save();
@@ -852,9 +1659,94 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 		break;
 	case ID_EQ_LOW_CUT:
 		if (code == BN_CLICKED) {
-			A.cfg.eq_low_cut = SendMessageW(A.low_cut_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			A.cfg.snd.eq_low_cut = SendMessageW(A.low_cut_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
 			push_params();
 			schedule_save();
+		}
+		break;
+	case ID_GATE:
+		if (code == BN_CLICKED) {
+			A.cfg.snd.gate = SendMessageW(A.gate_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			enable_dyn_controls();
+			sound_changed();
+		}
+		break;
+	case ID_COMP:
+	case ID_TRAY_COMP:
+		if (id == ID_TRAY_COMP || code == BN_CLICKED) {
+			if (id == ID_TRAY_COMP)
+				A.cfg.snd.comp = !A.cfg.snd.comp;
+			else
+				A.cfg.snd.comp = SendMessageW(A.comp_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			SendMessageW(A.comp_check, BM_SETCHECK, A.cfg.snd.comp ? BST_CHECKED : BST_UNCHECKED, 0);
+			enable_dyn_controls();
+			sound_changed();
+		}
+		break;
+	case ID_LIMITER:
+		if (code == BN_CLICKED) {
+			A.cfg.snd.limiter = SendMessageW(A.limiter_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			sound_changed();
+		}
+		break;
+	case ID_TRAY_EQ:
+		A.cfg.snd.eq_enabled = !A.cfg.snd.eq_enabled;
+		SendMessageW(A.eq_check, BM_SETCHECK, A.cfg.snd.eq_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+		enable_eq_controls();
+		sound_changed();
+		break;
+	case ID_MUTE:
+	case ID_TRAY_MUTE:
+		if (id == ID_TRAY_MUTE || code == BN_CLICKED)
+			set_muted(id == ID_TRAY_MUTE ? !A.muted : SendMessageW(A.mute_button, BM_GETCHECK, 0, 0) == BST_CHECKED);
+		break;
+	case ID_HOTKEY_MODE:
+		if (code == CBN_SELCHANGE) {
+			int sel = (int)SendMessageW(A.hotkey_mode_combo, CB_GETCURSEL, 0, 0);
+			A.cfg.hotkey_mode = clamp_int(sel, HOTKEY_OFF, HOTKEY_PTT);
+			EnableWindow(A.hotkey_ctrl, A.cfg.hotkey_mode != HOTKEY_OFF);
+			hotkey_apply();
+			schedule_save();
+		}
+		break;
+	case ID_HOTKEY:
+		if (code == EN_CHANGE) {
+			A.cfg.hotkey = (int)(WORD)SendMessageW(A.hotkey_ctrl, HKM_GETHOTKEY, 0, 0);
+			hotkey_apply();
+			schedule_save();
+		}
+		break;
+	case ID_PRESET_COMBO:
+		if (code == CBN_SELCHANGE) {
+			int sel = (int)SendMessageW(A.preset_combo, CB_GETCURSEL, 0, 0);
+			WCHAR name[64] = L"";
+			if (sel >= 0 && SendMessageW(A.preset_combo, CB_GETLBTEXTLEN, (WPARAM)sel, 0) < 64)
+				SendMessageW(A.preset_combo, CB_GETLBTEXT, (WPARAM)sel, (LPARAM)name);
+			if (name[0])
+				apply_preset(name);
+		}
+		break;
+	case ID_PRESET_SAVE:
+		if (code == BN_CLICKED)
+			preset_save_current();
+		break;
+	case ID_PRESET_DELETE:
+		if (code == BN_CLICKED)
+			preset_delete_current();
+		break;
+	case ID_TEST_RECORD:
+		if (code == BN_CLICKED)
+			test_record();
+		break;
+	case ID_TEST_ORIGINAL:
+	case ID_TEST_FILTERED:
+		if (code == BN_CLICKED)
+			test_play(id == ID_TEST_FILTERED);
+		break;
+	case ID_TEST_STOP:
+		if (code == BN_CLICKED) {
+			en_play_stop();
+			show_test_state();
 		}
 		break;
 	case ID_AUTOSTART:
@@ -885,16 +1777,36 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 		A.quitting = TRUE;
 		DestroyWindow(A.hwnd);
 		break;
+	default:
+		if (id >= ID_TRAY_PRESET && id < ID_TRAY_PRESET + g_tray_preset_count)
+			apply_preset(g_tray_presets[id - ID_TRAY_PRESET]);
+		break;
 	}
 	return 0;
+}
+
+static void sound_changed(void)
+{
+	push_params();
+	tray_update(NIM_MODIFY);
+	schedule_save();
 }
 
 static void on_hscroll(LPARAM lparam)
 {
 	HWND slider = (HWND)lparam;
 	if (slider == A.atten_slider) {
-		A.cfg.atten = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), ATTEN_MIN, ATTEN_MAX);
+		A.cfg.snd.atten = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), ATTEN_MIN, ATTEN_MAX);
 		show_atten_text();
+	} else if (slider == A.gate_slider) {
+		A.cfg.snd.gate_db = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), GATE_MIN, GATE_MAX);
+		show_dyn_text();
+	} else if (slider == A.comp_slider) {
+		A.cfg.snd.comp_strength = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), COMP_MIN, COMP_MAX);
+		show_dyn_text();
+	} else if (slider == A.makeup_slider) {
+		A.cfg.snd.comp_makeup = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), 0, MAKEUP_MAX);
+		show_dyn_text();
 	} else {
 		for (int i = 0; i < 4; i++) {
 			if (slider == A.eq_slider[i]) {
@@ -1155,6 +2067,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 	case WM_TIMER:
 		if (wparam == TIMER_TICK) {
 			on_tick();
+			test_tick();
+			check_hotkey_ctrl();
+		} else if (wparam == TIMER_PTT) {
+			poll_ptt();
 		} else if (wparam == TIMER_SAVE) {
 			KillTimer(hwnd, TIMER_SAVE);
 			settings_save(&A.cfg);
@@ -1189,6 +2105,15 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 		return 0;
 	case WM_APP_UPDATE_DOWNLOADED:
 		on_update_downloaded((struct download_job *)lparam);
+		return 0;
+	case WM_HOTKEY:
+		if (wparam == HOTKEY_ID && A.cfg.hotkey_mode == HOTKEY_TOGGLE)
+			set_muted(!A.muted);
+		return 0;
+	case WM_APP_REMOTE:
+		return on_remote(wparam);
+	case WM_APP_RENDERED:
+		on_rendered((struct render_job *)lparam);
 		return 0;
 	case WM_APP_QUIT:
 		A.quitting = TRUE;
@@ -1226,6 +2151,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 		KillTimer(hwnd, TIMER_SAVE);
 		KillTimer(hwnd, TIMER_UPDATE_CHECK);
 		KillTimer(hwnd, TIMER_HEALTHY);
+		KillTimer(hwnd, TIMER_PTT);
+		UnregisterHotKey(hwnd, HOTKEY_ID);
+		en_play_stop();
 		settings_save(&A.cfg);
 		tray_remove();
 		engine_stop_now();
@@ -1368,7 +2296,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 
 	HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 
-	INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
+	INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_HOTKEY_CLASS};
 	InitCommonControlsEx(&icc);
 
 	A.instance = instance;
@@ -1387,6 +2315,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 				       GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
 	A.icon_small = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
 					 GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+	A.icon_muted = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(2), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+					 GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
 
 	WNDCLASSEXW wc;
 	memset(&wc, 0, sizeof(wc));
@@ -1404,7 +2334,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 	}
 
 	const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-	RECT rect = {0, 0, S(480), S(650)};
+	RECT rect = {0, 0, S(960), S(620)};
 	AdjustWindowRect(&rect, style, FALSE);
 	const int win_w = rect.right - rect.left;
 	const int win_h = rect.bottom - rect.top;
@@ -1420,8 +2350,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 	}
 
 	create_controls();
+	{
+		/* Fit the window to the controls. */
+		RECT fit = {0, 0, S(960), S(A_content_height)};
+		AdjustWindowRect(&fit, style, FALSE);
+		const int fw = fit.right - fit.left, fh = fit.bottom - fit.top;
+		const int fx = (GetSystemMetrics(SM_CXSCREEN) - fw) / 2, fy = (GetSystemMetrics(SM_CYSCREEN) - fh) / 2;
+		SetWindowPos(hwnd, NULL, fx > 0 ? fx : 0, fy > 0 ? fy : 0, fw, fh, SWP_NOZORDER | SWP_NOACTIVATE);
+	}
 	refresh_devices();
 	load_controls();
+	hotkey_apply();
+	register_path();
 	set_status(TR("Lade KI-Modell ...", "Loading AI model ..."));
 	tray_update(NIM_ADD);
 	SetTimer(hwnd, TIMER_TICK, TICK_MS, NULL);
@@ -1459,7 +2399,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 		CloseHandle(A.core_thread);
 	}
 	engine_stop_now();
+	en_play_stop();
 	en_core_free(A.core);
+	free(A.test_samples);
 	if (A.font)
 		DeleteObject(A.font);
 	if (SUCCEEDED(com))

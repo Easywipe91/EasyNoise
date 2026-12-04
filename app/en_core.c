@@ -81,6 +81,8 @@ struct en_core {
 	float *dry_frame;
 	float mix;        /* 1 = filtered, 0 = dry; crossfaded once per frame */
 	struct en_eq eq;
+	struct en_dyn dyn;
+	float mute_gain;  /* 1 = audible, 0 = muted; ramps per sample */
 	struct en_core_params applied;
 	bool applied_valid;
 	float in_peak_local;
@@ -94,6 +96,12 @@ struct en_core {
 	float in_peak;
 	float out_peak;
 	uint64_t engine_errors;
+
+	/* Recording of the raw microphone (guarded by params_lock). */
+	float *rec_buf;
+	size_t rec_cap;
+	size_t rec_len;
+	bool rec_active;
 
 	/* Ring buffer between push() and pull(). */
 	en_lock_t ring_lock;
@@ -136,6 +144,8 @@ void en_core_default_params(struct en_core_params *params)
 	params->eq.low_mid_db = -2.0;
 	params->eq.presence_db = 2.0;
 	params->eq.treble_db = 1.0;
+	en_dyn_default_settings(&params->dyn);
+	params->muted = false;
 }
 
 static void en_core_reset_locked(en_core_t *core)
@@ -146,6 +156,8 @@ static void en_core_reset_locked(en_core_t *core)
 		memset(core->dry_delay, 0, core->delay * sizeof(float));
 	core->mix = core->params.enabled ? 1.0f : 0.0f;
 	en_eq_reset(&core->eq);
+	en_dyn_reset(&core->dyn);
+	core->mute_gain = core->params.muted ? 0.0f : 1.0f;
 	core->ring_rd = 0;
 	core->ring_count = 0;
 	core->ring_frac = 0.0;
@@ -182,6 +194,7 @@ en_core_t *en_core_create(void)
 	if (core->ring_cap < core->hop * 16)
 		core->ring_cap = core->hop * 16;
 	core->ring = calloc(core->ring_cap, sizeof(float));
+	en_dyn_init(&core->dyn, (double)core->rate);
 	if (!core->in_frame || !core->out_frame || !core->dry_frame || !core->ring || (core->delay && !core->dry_delay))
 		goto fail;
 
@@ -217,6 +230,7 @@ void en_core_free(en_core_t *core)
 	free(core->dry_frame);
 	free(core->dry_delay);
 	free(core->ring);
+	free(core->rec_buf);
 	free(core);
 }
 
@@ -297,6 +311,7 @@ static void en_core_apply_params(en_core_t *core)
 		en_df_set_post_filter(core->df, en_clampf(beta, 0.0f, 1.0f));
 
 	en_eq_configure(&core->eq, &p.eq, (double)core->rate);
+	en_dyn_configure(&core->dyn, &p.dyn);
 
 	p.atten_db = atten;
 	p.post_filter = beta;
@@ -331,8 +346,8 @@ static void en_core_ring_write(en_core_t *core, const float *samples, size_t cou
 	en_lock_release(&core->ring_lock);
 }
 
-/* Processes one full frame sitting in in_frame. */
-static void en_core_process_frame(en_core_t *core)
+/* Processes one full frame sitting in in_frame; the result is in out_frame. */
+static void en_core_process_hop(en_core_t *core)
 {
 	const size_t hop = core->hop;
 	const struct en_core_params *p = &core->applied;
@@ -369,6 +384,25 @@ static void en_core_process_frame(en_core_t *core)
 	if (core->eq.active)
 		en_eq_process(&core->eq, 0, core->out_frame, hop);
 
+	en_dyn_process(&core->dyn, core->out_frame, hop);
+
+	/* Mute: a short fade (10 ms) instead of a click. */
+	{
+		const float target = p->muted ? 0.0f : 1.0f;
+		const float step = 1.0f / (0.01f * (float)core->rate);
+		float g = core->mute_gain;
+		if (g != target || target == 0.0f) {
+			for (size_t i = 0; i < hop; i++) {
+				if (g < target)
+					g = g + step > target ? target : g + step;
+				else if (g > target)
+					g = g - step < target ? target : g - step;
+				core->out_frame[i] *= g;
+			}
+			core->mute_gain = g;
+		}
+	}
+
 	float peak = core->out_peak_local;
 	for (size_t i = 0; i < hop; i++) {
 		float v = core->out_frame[i];
@@ -382,8 +416,6 @@ static void en_core_process_frame(en_core_t *core)
 			peak = a;
 	}
 	core->out_peak_local = peak;
-
-	en_core_ring_write(core, core->out_frame, hop);
 }
 
 void en_core_push(en_core_t *core, const float *mono, size_t frames)
@@ -414,7 +446,8 @@ void en_core_push(en_core_t *core, const float *mono, size_t frames)
 
 		if (core->in_fill == core->hop) {
 			core->in_fill = 0;
-			en_core_process_frame(core);
+			en_core_process_hop(core);
+			en_core_ring_write(core, core->out_frame, core->hop);
 		}
 	}
 	core->in_peak_local = peak;
@@ -429,6 +462,18 @@ void en_core_push(en_core_t *core, const float *mono, size_t frames)
 	core->in_peak_local = 0.0f;
 	core->out_peak_local = 0.0f;
 	core->engine_errors_local = 0;
+	if (core->rec_active && core->rec_buf) {
+		size_t n = core->rec_cap - core->rec_len;
+		if (n > frames)
+			n = frames;
+		for (size_t i = 0; i < n; i++) {
+			float v = mono[i];
+			core->rec_buf[core->rec_len + i] = (v == v) ? en_clampf(v, -1.0f, 1.0f) : 0.0f;
+		}
+		core->rec_len += n;
+		if (core->rec_len >= core->rec_cap)
+			core->rec_active = false;
+	}
 	en_lock_release(&core->params_lock);
 }
 
@@ -530,4 +575,111 @@ size_t en_core_pull(en_core_t *core, float *mono, size_t frames)
 	if (produced < frames)
 		memset(mono + produced, 0, (frames - produced) * sizeof(float));
 	return produced;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Before/after test                                                         */
+/* ------------------------------------------------------------------------- */
+
+bool en_core_record_start(en_core_t *core, size_t frames)
+{
+	if (!core || frames == 0)
+		return false;
+	float *buf = calloc(frames, sizeof(float));
+	if (!buf)
+		return false;
+	en_lock_acquire(&core->params_lock);
+	float *old = core->rec_buf;
+	core->rec_buf = buf;
+	core->rec_cap = frames;
+	core->rec_len = 0;
+	core->rec_active = true;
+	en_lock_release(&core->params_lock);
+	free(old);
+	return true;
+}
+
+size_t en_core_record_progress(en_core_t *core, bool *done)
+{
+	size_t len = 0;
+	bool finished = false;
+	if (core) {
+		en_lock_acquire(&core->params_lock);
+		len = core->rec_len;
+		finished = core->rec_buf && !core->rec_active && core->rec_len >= core->rec_cap;
+		en_lock_release(&core->params_lock);
+	}
+	if (done)
+		*done = finished;
+	return len;
+}
+
+float *en_core_record_take(en_core_t *core, size_t *frames)
+{
+	float *buf = NULL;
+	size_t len = 0;
+	if (core) {
+		en_lock_acquire(&core->params_lock);
+		if (core->rec_buf && !core->rec_active && core->rec_len >= core->rec_cap) {
+			buf = core->rec_buf;
+			len = core->rec_len;
+			core->rec_buf = NULL;
+			core->rec_cap = 0;
+			core->rec_len = 0;
+		}
+		en_lock_release(&core->params_lock);
+	}
+	if (frames)
+		*frames = len;
+	return buf;
+}
+
+void en_core_record_cancel(en_core_t *core)
+{
+	if (!core)
+		return;
+	en_lock_acquire(&core->params_lock);
+	float *old = core->rec_buf;
+	core->rec_buf = NULL;
+	core->rec_cap = 0;
+	core->rec_len = 0;
+	core->rec_active = false;
+	en_lock_release(&core->params_lock);
+	free(old);
+}
+
+bool en_core_render(const struct en_core_params *params, const float *in, float *out, size_t frames)
+{
+	if (!params || !in || !out)
+		return false;
+	en_core_t *core = en_core_create();
+	if (!core)
+		return false;
+
+	struct en_core_params p = *params;
+	p.muted = false;
+	en_core_set_params(core, &p);
+	en_core_apply_params(core);
+	en_core_reset(core);
+	core->mix = core->applied.enabled ? 1.0f : 0.0f;
+
+	const size_t hop = core->hop;
+	const size_t latency = core->delay + en_dyn_latency(&core->dyn);
+	size_t written = 0; /* output samples produced (including the delay) */
+	size_t consumed = 0;
+
+	while (written < frames + latency) {
+		for (size_t i = 0; i < hop; i++)
+			core->in_frame[i] = consumed + i < frames ? in[consumed + i] : 0.0f;
+		consumed += hop;
+		en_core_process_hop(core);
+		for (size_t i = 0; i < hop; i++) {
+			const size_t t = written + i;
+			if (t >= latency && t - latency < frames)
+				out[t - latency] = core->out_frame[i];
+		}
+		written += hop;
+	}
+	en_core_free(core);
+	return true;
 }

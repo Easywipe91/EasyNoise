@@ -19,7 +19,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 /* The audio pipeline of the standalone app, independent of Windows so it can
  * be tested anywhere:
  *
- *   microphone samples --push--> DeepFilterNet --> voice EQ --> buffer --pull--> output device
+ *   microphone samples --push--> DeepFilterNet --> voice EQ --> gate/compressor/limiter
+ *                                --> mute --> buffer --pull--> output device
  *
  * The microphone and the output device run on different clocks, so the buffer
  * in the middle steers its read speed by a tiny amount (well below what can
@@ -35,6 +36,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <stdint.h>
 
 #include "../src/easynoise-eq.h"
+#include "en_dynamics.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -47,6 +49,8 @@ struct en_core_params {
 	float atten_db;   /* maximum noise reduction in dB, >= 100 means unlimited */
 	float post_filter; /* post filter strength, 0 = off */
 	struct en_eq_settings eq;
+	struct en_dyn_settings dyn;
+	bool muted; /* output fades to silence (the stream keeps running) */
 };
 
 struct en_core_stats {
@@ -84,6 +88,24 @@ void en_core_get_stats(en_core_t *core, struct en_core_stats *stats);
 
 /* Clears all buffers and filter states (for a new stream). */
 void en_core_reset(en_core_t *core);
+
+/* Recording of the unfiltered microphone (for the before/after test). Starts
+ * a recording of "frames" samples, replacing an unfinished one. */
+bool en_core_record_start(en_core_t *core, size_t frames);
+
+/* Samples recorded so far; *done tells whether the recording is complete. */
+size_t en_core_record_progress(en_core_t *core, bool *done);
+
+/* Hands over a finished recording (free() it), NULL if there is none. */
+float *en_core_record_take(en_core_t *core, size_t *frames);
+
+/* Stops and discards a recording. */
+void en_core_record_cancel(en_core_t *core);
+
+/* Runs a recording through a fresh pipeline with the given settings (not
+ * muted), with the processing delay removed: out[i] belongs to in[i]. Loads
+ * the model, takes a moment. false on failure. */
+bool en_core_render(const struct en_core_params *params, const float *in, float *out, size_t frames);
 
 #ifdef __cplusplus
 }

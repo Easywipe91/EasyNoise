@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Draws the Stream Deck images and the muted tray icon (run once, the
+results are in the repository). Needs Pillow."""
+
+import os
+from PIL import Image, ImageDraw, ImageFont
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "streamdeck", "com.easywipe91.easynoise.sdPlugin", "images")
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+SS = 4  # supersampling
+
+BLUE = ((40, 120, 230), (30, 70, 170))
+RED = ((230, 60, 60), (160, 25, 25))
+GREEN = ((60, 190, 90), (25, 120, 50))
+GREY = ((90, 94, 104), (55, 58, 66))
+WHITE = (255, 255, 255, 255)
+
+
+def canvas(size):
+    return Image.new("RGBA", (size * SS, size * SS), (0, 0, 0, 0))
+
+
+def finish(img, size):
+    return img.resize((size, size), Image.LANCZOS)
+
+
+def background(img, colors, radius=0.18):
+    w = img.size[0]
+    grad = Image.new("RGBA", img.size)
+    gd = ImageDraw.Draw(grad)
+    top, bottom = colors
+    for y in range(w):
+        t = y / (w - 1)
+        c = tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)) + (255,)
+        gd.line([(0, y), (w, y)], fill=c)
+    mask = Image.new("L", img.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, w - 1], radius=int(w * radius), fill=255)
+    img.paste(grad, (0, 0), mask)
+
+
+def mic(d, w, cx, cy, scale, color=WHITE):
+    """Microphone glyph centred at (cx, cy) in units of the image width."""
+    u = w * scale
+    lw = max(1, int(u * 0.075))
+    # capsule
+    d.rounded_rectangle([cx * w - u * 0.17, cy * w - u * 0.42, cx * w + u * 0.17, cy * w + u * 0.12],
+                        radius=int(u * 0.17), fill=color)
+    # holder
+    d.arc([cx * w - u * 0.30, cy * w - u * 0.22, cx * w + u * 0.30, cy * w + u * 0.30], 0, 180, fill=color, width=lw)
+    # stem and base
+    d.line([(cx * w, cy * w + u * 0.30), (cx * w, cy * w + u * 0.44)], fill=color, width=lw)
+    d.line([(cx * w - u * 0.17, cy * w + u * 0.45), (cx * w + u * 0.17, cy * w + u * 0.45)], fill=color, width=lw)
+
+
+def waves(d, w, cx, cy, scale, color=WHITE):
+    heights = [0.22, 0.45, 0.7, 0.95, 0.7, 0.45, 0.22]
+    u = w * scale
+    bar = u * 0.085
+    gap = u * 0.145
+    x0 = cx * w - gap * 3
+    for i, h in enumerate(heights):
+        x = x0 + i * gap
+        hh = u * 0.5 * h
+        d.rounded_rectangle([x - bar / 2, cy * w - hh, x + bar / 2, cy * w + hh], radius=int(bar / 2), fill=color)
+
+
+def sliders(d, w, cx, cy, scale, color=WHITE):
+    u = w * scale
+    lw = max(1, int(u * 0.06))
+    for i, pos in enumerate([0.25, -0.2, 0.1]):
+        x = cx * w + (i - 1) * u * 0.32
+        d.line([(x, cy * w - u * 0.42), (x, cy * w + u * 0.42)], fill=color, width=lw)
+        y = cy * w + pos * u
+        r = u * 0.1
+        d.ellipse([x - r, y - r, x + r, y + r], fill=color)
+
+
+def slash(d, w, color=WHITE, shadow=None):
+    lw = int(w * 0.07)
+    if shadow:
+        d.line([(w * 0.22, w * 0.20), (w * 0.80, w * 0.80)], fill=shadow, width=lw * 2)
+    d.line([(w * 0.22, w * 0.20), (w * 0.80, w * 0.80)], fill=color, width=lw)
+
+
+def label(d, w, text, y=0.80):
+    font = ImageFont.truetype(FONT, int(w * 0.16))
+    tw = d.textlength(text, font=font)
+    d.text(((w - tw) / 2, w * y - w * 0.09), text, font=font, fill=WHITE)
+
+
+def key(name, colors, draw):
+    for size, suffix in ((72, ""), (144, "@2x")):
+        img = canvas(size)
+        background(img, colors)
+        d = ImageDraw.Draw(img)
+        draw(d, img.size[0])
+        finish(img, size).save(os.path.join(OUT, name + suffix + ".png"))
+
+
+def glyph(name, sizes, draw):
+    for size, suffix in zip(sizes, ("", "@2x")):
+        img = canvas(size)
+        d = ImageDraw.Draw(img)
+        draw(d, img.size[0])
+        finish(img, size).save(os.path.join(OUT, name + suffix + ".png"))
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+
+    # Keys
+    key("mute_on", BLUE, lambda d, w: mic(d, w, 0.5, 0.47, 0.62))
+    key("mute_off", RED, lambda d, w: (mic(d, w, 0.5, 0.47, 0.62), slash(d, w, WHITE, (160, 25, 25, 255))))
+    key("ptt_idle", GREY, lambda d, w: (mic(d, w, 0.5, 0.36, 0.45), label(d, w, "PTT")))
+    key("ptt_talk", GREEN, lambda d, w: (mic(d, w, 0.5, 0.36, 0.45), label(d, w, "PTT")))
+    key("filter_on", BLUE, lambda d, w: waves(d, w, 0.5, 0.5, 0.7))
+    key("filter_off", GREY, lambda d, w: (waves(d, w, 0.5, 0.5, 0.7, (190, 190, 195, 255)), slash(d, w, WHITE, (55, 58, 66, 255))))
+    key("preset", BLUE, lambda d, w: sliders(d, w, 0.5, 0.5, 0.62))
+
+    # Action list icons (white on transparent) and category icon
+    glyph("action_mute", (20, 40), lambda d, w: mic(d, w, 0.5, 0.47, 0.95))
+    glyph("action_ptt", (20, 40), lambda d, w: mic(d, w, 0.5, 0.47, 0.95))
+    glyph("action_filter", (20, 40), lambda d, w: waves(d, w, 0.5, 0.5, 1.0))
+    glyph("action_preset", (20, 40), lambda d, w: sliders(d, w, 0.5, 0.5, 0.95))
+    glyph("category", (28, 56), lambda d, w: waves(d, w, 0.5, 0.5, 1.0))
+
+    # Plugin icon: the app icon
+    src = Image.open(os.path.join(ROOT, "app", "easynoise.ico"))
+    src.size = (256, 256)
+    src.load()
+    src = src.convert("RGBA")
+    src.save(os.path.join(OUT, "plugin.png"))
+    src.resize((512, 512), Image.LANCZOS).save(os.path.join(OUT, "plugin@2x.png"))
+
+    # Muted tray icon: the app icon in red.
+    frames = []
+    for size in (16, 24, 32, 48, 64, 256):
+        ico = Image.open(os.path.join(ROOT, "app", "easynoise.ico"))
+        ico.size = (size, size)
+        ico.load()
+        im = ico.convert("RGBA")
+        px = im.load()
+        for y in range(size):
+            for x in range(size):
+                r, g, b, a = px[x, y]
+                if b > r + 30 and b > g:  # blue background -> red
+                    px[x, y] = (b, int(g * 0.35), int(r * 0.35), a)
+        frames.append(im)
+    frames[-1].save(os.path.join(ROOT, "app", "easynoise_muted.ico"), sizes=[f.size for f in frames],
+                    append_images=frames[:-1])
+
+
+if __name__ == "__main__":
+    main()

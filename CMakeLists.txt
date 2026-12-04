@@ -109,6 +109,8 @@ if(WIN32)
     app/audio_win.c
     app/audio_win.h
     app/en_core.c
+    app/en_dynamics.c
+    app/en_dynamics.h
     app/en_core.h
     app/log.c
     app/log.h
@@ -149,6 +151,18 @@ if(WIN32)
     easynoise-app
     PROPERTIES
       OUTPUT_NAME EasyNoise
+      MSVC_RUNTIME_LIBRARY "MultiThreaded"
+      C_STANDARD 17
+      COMPILE_WARNING_AS_ERROR OFF
+  )
+
+  # Stream Deck plugin: a small separate exe that remote-controls EasyNoise.
+  add_executable(easynoise-deck WIN32 streamdeck/deck_main.c streamdeck/deck_proto.c streamdeck/deck_proto.h)
+  target_link_libraries(easynoise-deck PRIVATE winhttp shell32 advapi32 user32)
+  set_target_properties(
+    easynoise-deck
+    PROPERTIES
+      OUTPUT_NAME EasyNoiseDeck
       MSVC_RUNTIME_LIBRARY "MultiThreaded"
       C_STANDARD 17
       COMPILE_WARNING_AS_ERROR OFF

@@ -413,6 +413,125 @@ static void test_engine_failure_and_bad_input(void)
 	CHECK(mock_df_live_instances == 0, "no leaked engine");
 }
 
+static void test_mute_record_render(void)
+{
+	/* Mute fades out within 10 ms and back in, without clicks. */
+	{
+		en_core_t *core = en_core_create();
+		const size_t total = 48000;
+		float *in = malloc(total * sizeof(float));
+		float *out = calloc(total, sizeof(float));
+		for (size_t n = 0; n < total; n++)
+			in[n] = tone(n + 1, 200.0);
+		struct en_core_params p;
+		en_core_default_params(&p);
+		size_t pushed = 0, pulled = 0;
+		while (pulled < total) {
+			if (pulled == 19200) {
+				p.muted = true;
+				en_core_set_params(core, &p);
+			} else if (pulled == 33600) {
+				p.muted = false;
+				en_core_set_params(core, &p);
+			}
+			while (pushed < pulled + 2000 && pushed < total) {
+				en_core_push(core, in + pushed, 480);
+				pushed += 480;
+			}
+			en_core_pull(core, out + pulled, 480);
+			pulled += 480;
+		}
+		/* The parameter takes effect when the frame is processed, which
+		 * is a few thousand samples earlier than it is played. Look for a
+		 * stretch of silence somewhere in between. */
+		size_t silent = 0, best = 0;
+		for (size_t n = 19200; n < 40000; n++) {
+			silent = out[n] == 0.0f ? silent + 1 : 0;
+			if (silent > best)
+				best = silent;
+		}
+		CHECK(best > 9000, "muted stretch %zu samples", best);
+		float max_step = 0.0f;
+		for (size_t n = 9600; n < total; n++)
+			max_step = fmaxf(max_step, fabsf(out[n] - out[n - 1]));
+		const float sine_step = (float)(0.5 * 2.0 * PI * 200.0 / 48000.0);
+		CHECK(max_step < sine_step * 1.05f, "no click: %f vs %f", max_step, sine_step);
+		CHECK(fabsf(out[total - 100]) > 0.0f || fabsf(out[total - 101]) > 0.0f, "audible again");
+		free(in);
+		free(out);
+		en_core_free(core);
+	}
+
+	/* Recording the raw microphone. */
+	{
+		en_core_t *core = en_core_create();
+		struct en_core_params p;
+		en_core_default_params(&p);
+		p.muted = true; /* records even while muted */
+		en_core_set_params(core, &p);
+		bool done = true;
+		CHECK(en_core_record_take(core, NULL) == NULL, "nothing to take");
+		CHECK(en_core_record_start(core, 1000), "start");
+		CHECK(en_core_record_progress(core, &done) == 0 && !done, "empty at start");
+		float chunk[300];
+		for (size_t i = 0; i < 300; i++)
+			chunk[i] = (float)i / 1000.0f;
+		chunk[5] = NAN;
+		en_core_push(core, chunk, 300);
+		CHECK(en_core_record_progress(core, &done) == 300 && !done, "300 so far");
+		CHECK(en_core_record_take(core, NULL) == NULL, "not finished yet");
+		for (int k = 0; k < 4; k++)
+			en_core_push(core, chunk, 300);
+		CHECK(en_core_record_progress(core, &done) == 1000 && done, "complete");
+		size_t n = 0;
+		float *rec = en_core_record_take(core, &n);
+		CHECK(rec && n == 1000, "taken %zu", n);
+		if (rec) {
+			CHECK(rec[0] == 0.0f && rec[299] == 0.299f && rec[300] == 0.0f && rec[999] == chunk[99], "raw samples");
+			CHECK(rec[5] == 0.0f, "NaN cleaned");
+			free(rec);
+		}
+		CHECK(en_core_record_take(core, NULL) == NULL, "only once");
+		CHECK(en_core_record_start(core, 500), "again");
+		en_core_record_cancel(core);
+		CHECK(en_core_record_progress(core, &done) == 0 && !done, "cancelled");
+		CHECK(en_core_record_start(core, 500), "and again");
+		en_core_free(core); /* frees an unfinished recording */
+	}
+
+	/* Offline rendering: aligned with the input, same as live. */
+	{
+		const size_t total = 10000;
+		float *in = malloc(total * sizeof(float));
+		float *out = malloc(total * sizeof(float));
+		for (size_t n = 0; n < total; n++)
+			in[n] = tone(n + 1, 300.0);
+		struct en_core_params p;
+		en_core_default_params(&p);
+		p.muted = true; /* ignored */
+		CHECK(en_core_render(&p, in, out, total), "render");
+		float maxdiff = 0.0f;
+		for (size_t n = 0; n < total; n++)
+			maxdiff = fmaxf(maxdiff, fabsf(out[n] - in[n]));
+		CHECK(maxdiff < 1e-6f, "mock render is the input, diff %g", maxdiff);
+
+		/* With compressor and make-up the level changes. */
+		p.dyn.comp = true;
+		p.dyn.comp_threshold_db = -30.0f;
+		p.dyn.comp_ratio = 4.0f;
+		p.dyn.comp_makeup_db = 0.0f;
+		CHECK(en_core_render(&p, in, out, total), "render compressed");
+		float a = 0.0f, b = 0.0f;
+		for (size_t n = total / 2; n < total; n++) {
+			a = fmaxf(a, fabsf(in[n]));
+			b = fmaxf(b, fabsf(out[n]));
+		}
+		CHECK(b < a * 0.5f, "compressed %f vs %f", b, a);
+		free(in);
+		free(out);
+	}
+}
+
 int main(void)
 {
 	test_basic();
@@ -423,6 +542,7 @@ int main(void)
 	test_overrun();
 	test_params_and_eq();
 	test_engine_failure_and_bad_input();
+	test_mute_record_render();
 
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;

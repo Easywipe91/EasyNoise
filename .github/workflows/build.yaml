@@ -146,6 +146,113 @@ jobs:
 
       # Starts the window for real (there is no sound device on the runner, so
       # it just shows the setup state) and takes a picture of it.
+      # The Stream Deck plugin against a stand-in for Stream Deck (a local
+      # WebSocket server) and the running app: registration, keys, states.
+      - name: Test Stream Deck plugin
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class U {
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+            [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+          }
+          "@
+          $exe = (Resolve-Path 'build_x64/RelWithDebInfo/EasyNoise.exe').Path
+          $deck = (Resolve-Path 'build_x64/RelWithDebInfo/EasyNoiseDeck.exe').Path
+          Write-Host ('EasyNoiseDeck.exe: {0:N0} KB' -f ((Get-Item $deck).Length / 1KB))
+          $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($deck))
+          foreach ($dll in @('VCRUNTIME140', 'MSVCP140', 'api-ms-win-crt')) {
+            if ($text -match $dll) { throw "EasyNoiseDeck.exe depends on $dll" }
+          }
+
+          $app = Start-Process -FilePath $exe -ArgumentList '--tray' -PassThru
+          Start-Sleep -Seconds 6
+          $h = [U]::FindWindow('EasyNoiseWindow', $null)
+          if ($h -eq [IntPtr]::Zero) { throw 'EasyNoise window not found' }
+          function Remote([int]$cmd) { [int][U]::SendMessage($h, 0x8007, [IntPtr]$cmd, [IntPtr]::Zero) }
+          $s = Remote 0
+          Write-Host "app state: $s"
+          if (($s -band 1) -eq 0) { throw 'EasyNoise does not answer' }
+          if ($s -band 2) { throw 'muted at start' }
+          if (($s -band 4) -eq 0) { throw 'filter off at start' }
+
+          $port = 28196
+          $listener = New-Object System.Net.HttpListener
+          $listener.Prefixes.Add("http://127.0.0.1:$port/")
+          $listener.Start()
+          $plugin = Start-Process -FilePath $deck -ArgumentList "-port $port -pluginUUID TESTUUID -registerEvent registerPlugin -info {}" -PassThru
+          $ctx = $listener.GetContextAsync()
+          if (-not $ctx.Wait(10000)) { throw 'the plugin did not connect' }
+          if (-not $ctx.Result.Request.IsWebSocketRequest) { throw 'not a WebSocket request' }
+          $accept = $ctx.Result.AcceptWebSocketAsync($null)
+          $accept.Wait()
+          $ws = $accept.Result.WebSocket
+          $none = [System.Threading.CancellationToken]::None
+          function Receive {
+            $buf = New-Object byte[] 4096
+            $t = $ws.ReceiveAsync([System.ArraySegment[byte]]::new($buf), $none)
+            if (-not $t.Wait(5000)) { throw 'no message from the plugin' }
+            $m = [System.Text.Encoding]::UTF8.GetString($buf, 0, $t.Result.Count)
+            Write-Host "plugin -> $m"
+            return $m
+          }
+          function Send([string]$m) {
+            Write-Host "deck   -> $m"
+            $b = [System.Text.Encoding]::UTF8.GetBytes($m)
+            $ws.SendAsync([System.ArraySegment[byte]]::new($b), [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $none).Wait()
+          }
+          function Expect([string]$m, [string]$pattern, [string]$what) { if ($m -notmatch $pattern) { throw $what } }
+
+          $m = Receive
+          Expect $m '"event":"registerPlugin"' 'wrong registration'
+          Expect $m '"uuid":"TESTUUID"' 'wrong uuid'
+
+          Send '{"action":"com.easywipe91.easynoise.mute","event":"willAppear","context":"K1","device":"D","payload":{"settings":{},"coordinates":{"column":0,"row":0},"state":0,"isInMultiAction":false}}'
+          Send '{"action":"com.easywipe91.easynoise.mute","event":"keyDown","context":"K1","device":"D","payload":{"settings":{},"coordinates":{"column":0,"row":0},"state":0,"isInMultiAction":false}}'
+          $m = Receive
+          Expect $m '"event":"setState","context":"K1","payload":\{"state":1\}' 'mute key not shown as muted'
+          if (((Remote 0) -band 2) -eq 0) { throw 'the key did not mute EasyNoise' }
+
+          # Changes in the app show up on the key.
+          Remote 1 | Out-Null
+          $m = Receive
+          Expect $m '"context":"K1","payload":\{"state":0\}' 'the key does not follow the app'
+
+          # Push-to-talk outside the push-to-talk mode: talk while held, muted after.
+          Send '{"action":"com.easywipe91.easynoise.ptt","event":"keyDown","context":"K2","payload":{"state":0}}'
+          Start-Sleep -Milliseconds 300
+          $s = Remote 0
+          if (($s -band 16) -eq 0 -or ($s -band 2)) { throw "push-to-talk down: state $s" }
+          Send '{"action":"com.easywipe91.easynoise.ptt","event":"keyUp","context":"K2","payload":{"state":0}}'
+          Start-Sleep -Milliseconds 300
+          if (((Remote 0) -band 2) -eq 0) { throw 'not muted after push-to-talk' }
+          $m = Receive
+          Expect $m '"context":"K1","payload":\{"state":1\}' 'mute key does not show the push-to-talk mute'
+          Remote 1 | Out-Null
+          $m = Receive
+
+          # Filter key and preset key.
+          Send '{"action":"com.easywipe91.easynoise.filter","event":"keyDown","context":"K3","payload":{"state":0}}'
+          Start-Sleep -Milliseconds 300
+          if ((Remote 0) -band 4) { throw 'the filter key did not switch the filter off' }
+          Send '{"action":"com.easywipe91.easynoise.filter","event":"keyDown","context":"K3","payload":{"state":1}}'
+          Start-Sleep -Milliseconds 300
+          if (((Remote 0) -band 4) -eq 0) { throw 'the filter key did not switch the filter on' }
+          Send '{"action":"com.easywipe91.easynoise.preset","event":"keyDown","context":"K4","payload":{"state":0}}'
+          $m = Receive
+          Expect $m '"event":"showOk","context":"K4"' 'preset key not confirmed'
+
+          # Stream Deck quits: the plugin follows.
+          $ws.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'bye', $none).Wait(3000) | Out-Null
+          if (-not $plugin.WaitForExit(5000)) { $plugin.Kill(); throw 'the plugin keeps running after Stream Deck closed' }
+          $listener.Stop()
+          Stop-Process -Id $app.Id -Force
+          $log = Join-Path $env:APPDATA 'EasyNoise\streamdeck.log'
+          if (Test-Path $log) { Get-Content $log }
+          Write-Host 'Stream Deck plugin OK'
+
       - name: Screenshot of the app
         continue-on-error: true
         run: |
@@ -239,7 +346,17 @@ jobs:
           $root = (Get-Location).Path
           $exe = Join-Path $root 'build_x64\RelWithDebInfo\EasyNoise.exe'
           if (-not (Test-Path $exe)) { throw "EasyNoise.exe not found: $exe" }
-          & $iscc "/DMyVersion=$version" "/DSourceExe=$exe" "/DOutDir=$(Join-Path $root 'out')" (Join-Path $root 'installer\EasyNoise.iss')
+
+          # Stream Deck plugin folder: images, manifest (with this version), exe.
+          $deck = Join-Path $root 'out\deck\com.easywipe91.easynoise.sdPlugin'
+          New-Item -ItemType Directory -Force -Path $deck | Out-Null
+          Copy-Item -Recurse -Force streamdeck/com.easywipe91.easynoise.sdPlugin/* $deck
+          Copy-Item build_x64/RelWithDebInfo/EasyNoiseDeck.exe $deck
+          $manifest = Join-Path $deck 'manifest.json'
+          (Get-Content $manifest -Raw) -replace '"Version": "[^"]*"', "`"Version`": `"$version.0`"" | Set-Content -Encoding utf8NoBOM $manifest
+          Get-Content $manifest -Raw | ConvertFrom-Json | Out-Null
+
+          & $iscc "/DMyVersion=$version" "/DSourceExe=$exe" "/DDeckDir=$deck" "/DOutDir=$(Join-Path $root 'out')" (Join-Path $root 'installer\EasyNoise.iss')
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
           Copy-Item build_x64/RelWithDebInfo/EasyNoise.exe out/EasyNoise.exe
           (Get-FileHash out/EasyNoise.exe -Algorithm SHA256).Hash.ToLower() | Out-File -Encoding ascii -NoNewline out/EasyNoise.exe.sha256

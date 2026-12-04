@@ -1,0 +1,98 @@
+/*
+EasyNoise - AI noise suppression for microphones
+Copyright (C) 2026 Easywipe91
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program. If not, see <https://www.gnu.org/licenses/>
+*/
+
+/* Level control after the noise filter and the EQ:
+ *
+ *   noise gate  -->  compressor (+ make-up gain)  -->  limiter
+ *
+ * The gate silences the pauses between words, the compressor evens out loud
+ * and quiet speech, the limiter catches peaks before they clip. Mono, one
+ * instance per stream; independent of Windows so it can be tested anywhere.
+ * The limiter looks ahead EN_DYN_LOOKAHEAD_MS, so everything is delayed by
+ * en_dyn_latency() samples (always, so switching parts on and off never
+ * shifts the timing). */
+
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define EN_DYN_LOOKAHEAD_MS 1.5
+#define EN_DYN_LIMIT_DB -1.0 /* limiter ceiling in dBFS */
+#define EN_DYN_MAX_LOOKAHEAD 256
+
+struct en_dyn_settings {
+	bool gate;              /* noise gate on */
+	float gate_threshold_db; /* opens above this level, -80..-10 dBFS */
+	bool comp;              /* compressor on */
+	float comp_threshold_db; /* -50..0 dBFS */
+	float comp_ratio;       /* 1..20 */
+	float comp_makeup_db;   /* 0..24 dB, applied when the compressor is on */
+	bool limiter;           /* peak limiter at EN_DYN_LIMIT_DB */
+};
+
+struct en_dyn {
+	struct en_dyn_settings s;
+	double rate;
+
+	/* gate */
+	float gate_env;
+	float gate_gain;
+	size_t gate_hold_left;
+	bool gate_open;
+	float gate_env_att, gate_env_rel, gate_open_coef, gate_close_coef;
+	size_t gate_hold;
+
+	/* compressor */
+	float comp_env; /* mean square */
+	float comp_att, comp_rel;
+
+	/* limiter */
+	float delay[EN_DYN_MAX_LOOKAHEAD];
+	size_t lookahead;
+	size_t pos;
+	float lim_gain;
+	float lim_att, lim_rel;
+};
+
+void en_dyn_default_settings(struct en_dyn_settings *s);
+
+/* Sets everything up for a sample rate (clears the state). */
+void en_dyn_init(struct en_dyn *d, double sample_rate);
+
+/* Takes new settings; keeps the running state. */
+void en_dyn_configure(struct en_dyn *d, const struct en_dyn_settings *s);
+
+void en_dyn_reset(struct en_dyn *d);
+
+size_t en_dyn_latency(const struct en_dyn *d);
+
+/* Processes samples in place. */
+void en_dyn_process(struct en_dyn *d, float *samples, size_t frames);
+
+/* Compressor curve (soft knee), exposed for tests: gain change in dB for an
+ * input level in dB. */
+float en_dyn_comp_gain_db(float level_db, float threshold_db, float ratio);
+
+#ifdef __cplusplus
+}
+#endif

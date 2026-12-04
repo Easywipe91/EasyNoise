@@ -70,3 +70,13 @@ void en_engine_error(en_engine_t *engine, WCHAR *text, size_t text_chars);
 
 /* Stops the stream and frees the engine. */
 void en_engine_stop(en_engine_t *engine);
+
+/* Plays mono samples (copied) on Windows' default playback device, in the
+ * background. Replaces a running playback. */
+BOOL en_play_start(const float *mono, size_t frames, size_t rate);
+
+/* TRUE while something is playing. */
+BOOL en_play_active(void);
+
+/* Stops the playback (waits for the player to finish). */
+void en_play_stop(void);

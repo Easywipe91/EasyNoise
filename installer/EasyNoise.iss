@@ -7,9 +7,14 @@
 #ifndef SourceExe
   #define SourceExe "..\build_x64\RelWithDebInfo\EasyNoise.exe"
 #endif
+#ifndef DeckDir
+  #define DeckDir "..\out\deck\com.easywipe91.easynoise.sdPlugin"
+#endif
 #ifndef OutDir
   #define OutDir "..\out"
 #endif
+
+#define DeckTarget "{userappdata}\Elgato\StreamDeck\Plugins\com.easywipe91.easynoise.sdPlugin"
 
 [Setup]
 AppId={{B3F7A1D2-6C48-4E19-9A5B-7D2E8C1F4A63}
@@ -43,15 +48,19 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 de.Autostart=Mit Windows starten (im Hintergrund)
 en.Autostart=Start with Windows (in the background)
+de.StreamDeck=Stream-Deck-Plugin installieren (Stummschalten, Push-to-Talk, Filter, Presets)
+en.StreamDeck=Install the Stream Deck plugin (mute, push-to-talk, filter, presets)
 de.DeleteSettings=Auch die Einstellungen von EasyNoise löschen?
 en.DeleteSettings=Also delete the EasyNoise settings?
 
 [Tasks]
 Name: "autostart"; Description: "{cm:Autostart}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+Name: "streamdeck"; Description: "{cm:StreamDeck}"; Check: StreamDeckInstalled
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#DeckDir}\*"; DestDir: "{#DeckTarget}"; Flags: ignoreversion recursesubdirs createallsubdirs; Tasks: streamdeck
 
 [Icons]
 Name: "{userprograms}\EasyNoise"; Filename: "{app}\EasyNoise.exe"
@@ -72,8 +81,43 @@ Filename: "{app}\EasyNoise.exe"; Parameters: "--uninstall"; Flags: waituntilterm
 [UninstallDelete]
 ; leftovers of the automatic updates (EasyNoise.exe.old, .new, .failed ...)
 Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{#DeckTarget}"
 
 [Code]
+var
+  StreamDeckWasRunning: Boolean;
+
+function StreamDeckExe: String;
+begin
+  Result := ExpandConstant('{commonpf64}\Elgato\StreamDeck\StreamDeck.exe');
+end;
+
+function StreamDeckInstalled: Boolean;
+begin
+  Result := FileExists(StreamDeckExe) or DirExists(ExpandConstant('{userappdata}\Elgato\StreamDeck'));
+end;
+
+// Stream Deck keeps its plugins open; it is closed while the plugin is
+// copied or removed and started again afterwards.
+procedure StopStreamDeck;
+var
+  Code: Integer;
+begin
+  StreamDeckWasRunning := False;
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM StreamDeck.exe', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    StreamDeckWasRunning := (Code = 0);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM EasyNoiseDeck.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Sleep(800);
+end;
+
+procedure StartStreamDeck;
+var
+  Code: Integer;
+begin
+  if StreamDeckWasRunning and FileExists(StreamDeckExe) then
+    ExecAsOriginalUser(StreamDeckExe, '', '', SW_SHOWMINNOACTIVE, ewNoWait, Code);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
@@ -84,11 +128,25 @@ begin
   Exe := ExpandConstant('{app}\EasyNoise.exe');
   if FileExists(Exe) then
     Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if WizardIsTaskSelected('streamdeck') then
+    StopStreamDeck;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    StartStreamDeck;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
-    if MsgBox(CustomMessage('DeleteSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
-      DelTree(ExpandConstant('{userappdata}\EasyNoise'), True, True, True);
+  if (CurUninstallStep = usUninstall) and DirExists(ExpandConstant('{#DeckTarget}')) then
+    StopStreamDeck;
+  if CurUninstallStep = usPostUninstall then
+  begin
+    StartStreamDeck;
+    if not UninstallSilent then
+      if MsgBox(CustomMessage('DeleteSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+        DelTree(ExpandConstant('{userappdata}\EasyNoise'), True, True, True);
+  end;
 end;

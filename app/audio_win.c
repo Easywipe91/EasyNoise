@@ -626,3 +626,156 @@ void en_engine_stop(en_engine_t *e)
 	CloseHandle(e->stop_event);
 	free(e);
 }
+
+/* ------------------------------------------------------------------------- */
+/* Playback of the before/after test                                         */
+/* ------------------------------------------------------------------------- */
+
+struct player {
+	struct en_engine e; /* only for stop_event and the error handling */
+	float *samples;
+	size_t frames;
+	size_t rate;
+	HANDLE thread;
+	volatile LONG active;
+};
+
+static struct player *g_player;
+
+static DWORD WINAPI player_proc(LPVOID param)
+{
+	struct player *pl = param;
+	struct stream s;
+	IAudioRenderClient *render = NULL;
+	IMMDeviceEnumerator *enumerator = NULL;
+	IMMDevice *device = NULL;
+	LPWSTR id = NULL;
+	BOOL com = FALSE;
+	HRESULT hr;
+
+	memset(&s, 0, sizeof(s));
+	hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	if (FAILED(hr) && hr != RPC_E_CHANGED_MODE)
+		goto done;
+	com = SUCCEEDED(hr);
+
+	hr = CoCreateInstance(&EN_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &EN_IID_IMMDeviceEnumerator,
+			      (void **)&enumerator);
+	if (FAILED(hr))
+		goto done;
+	hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &device);
+	if (FAILED(hr))
+		goto done;
+	hr = IMMDevice_GetId(device, &id);
+	if (FAILED(hr) || !id)
+		goto done;
+
+	if (!stream_open(&pl->e, &s, id, (DWORD)pl->rate, L"Test-Wiedergabe"))
+		goto done;
+	hr = IAudioClient_GetService(s.client, &EN_IID_IAudioRenderClient, (void **)&render);
+	if (FAILED(hr))
+		goto done;
+	hr = IAudioClient_Start(s.client);
+	if (FAILED(hr))
+		goto done;
+
+	size_t pos = 0;
+	HANDLE waits[2] = {pl->e.stop_event, s.event};
+	for (;;) {
+		DWORD w = WaitForMultipleObjects(2, waits, FALSE, 1000);
+		if (w == WAIT_OBJECT_0 || (w != WAIT_OBJECT_0 + 1 && w != WAIT_TIMEOUT))
+			break;
+		UINT32 padding = 0;
+		if (FAILED(IAudioClient_GetCurrentPadding(s.client, &padding)))
+			break;
+		if (pos >= pl->frames) {
+			if (padding == 0)
+				break; /* everything has been heard */
+			continue;
+		}
+		if (padding >= s.buffer_frames)
+			continue;
+		UINT32 frames = s.buffer_frames - padding;
+		BYTE *data = NULL;
+		if (FAILED(IAudioRenderClient_GetBuffer(render, frames, &data)))
+			break;
+		float *out = (float *)data;
+		const UINT nch = s.channels;
+		for (UINT32 i = 0; i < frames; i++) {
+			const float v = pos < pl->frames ? pl->samples[pos] : 0.0f;
+			if (pos < pl->frames)
+				pos++;
+			for (UINT c = 0; c < nch; c++)
+				out[(size_t)i * nch + c] = v;
+		}
+		IAudioRenderClient_ReleaseBuffer(render, frames, 0);
+	}
+
+done:
+	if (render)
+		IAudioRenderClient_Release(render);
+	stream_close(&s);
+	if (id)
+		CoTaskMemFree(id);
+	if (device)
+		IMMDevice_Release(device);
+	if (enumerator)
+		IMMDeviceEnumerator_Release(enumerator);
+	if (com)
+		CoUninitialize();
+	InterlockedExchange(&pl->active, 0);
+	return 0;
+}
+
+void en_play_stop(void)
+{
+	struct player *pl = g_player;
+	if (!pl)
+		return;
+	g_player = NULL;
+	SetEvent(pl->e.stop_event);
+	if (pl->thread) {
+		WaitForSingleObject(pl->thread, 5000);
+		CloseHandle(pl->thread);
+	}
+	CloseHandle(pl->e.stop_event);
+	free(pl->samples);
+	free(pl);
+}
+
+BOOL en_play_start(const float *mono, size_t frames, size_t rate)
+{
+	en_play_stop();
+	if (!mono || frames == 0 || rate == 0)
+		return FALSE;
+	struct player *pl = calloc(1, sizeof(*pl));
+	if (!pl)
+		return FALSE;
+	pl->samples = malloc(frames * sizeof(float));
+	pl->e.stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (!pl->samples || !pl->e.stop_event) {
+		if (pl->e.stop_event)
+			CloseHandle(pl->e.stop_event);
+		free(pl->samples);
+		free(pl);
+		return FALSE;
+	}
+	memcpy(pl->samples, mono, frames * sizeof(float));
+	pl->frames = frames;
+	pl->rate = rate;
+	pl->active = 1;
+	pl->thread = CreateThread(NULL, 0, player_proc, pl, 0, NULL);
+	if (!pl->thread) {
+		CloseHandle(pl->e.stop_event);
+		free(pl->samples);
+		free(pl);
+		return FALSE;
+	}
+	g_player = pl;
+	return TRUE;
+}
+
+BOOL en_play_active(void)
+{
+	return g_player && g_player->active;
+}

@@ -2,6 +2,7 @@
 #include "version.h"
 
 1 ICON "easynoise.ico"
+2 ICON "easynoise_muted.ico"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION EN_VERSION_MAJOR,EN_VERSION_MINOR,EN_VERSION_PATCH,0
