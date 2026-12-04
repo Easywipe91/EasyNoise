@@ -169,8 +169,12 @@ jobs:
 
           $app = Start-Process -FilePath $exe -ArgumentList '--tray' -PassThru
           Start-Sleep -Seconds 6
-          $h = [U]::FindWindow('EasyNoiseWindow', $null)
-          if ($h -eq [IntPtr]::Zero) { throw 'EasyNoise window not found' }
+          # [NullString]: PowerShell would turn $null into an empty title.
+          $h = [U]::FindWindow('EasyNoiseWindow', [NullString]::Value)
+          if ($h -eq [IntPtr]::Zero) {
+            Get-Content (Join-Path $env:APPDATA 'EasyNoise\easynoise.log') -ErrorAction SilentlyContinue
+            throw "EasyNoise window not found (exited: $($app.HasExited))"
+          }
           function Remote([int]$cmd) { [int][U]::SendMessage($h, 0x8007, [IntPtr]$cmd, [IntPtr]::Zero) }
           $s = Remote 0
           Write-Host "app state: $s"
