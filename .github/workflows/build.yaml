@@ -236,7 +236,10 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          & $iscc "/DMyVersion=$version" installer/EasyNoise.iss
+          $root = (Get-Location).Path
+          $exe = Join-Path $root 'build_x64\RelWithDebInfo\EasyNoise.exe'
+          if (-not (Test-Path $exe)) { throw "EasyNoise.exe not found: $exe" }
+          & $iscc "/DMyVersion=$version" "/DSourceExe=$exe" "/DOutDir=$(Join-Path $root 'out')" (Join-Path $root 'installer\EasyNoise.iss')
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
           Copy-Item build_x64/RelWithDebInfo/EasyNoise.exe out/EasyNoise.exe
           (Get-FileHash out/EasyNoise.exe -Algorithm SHA256).Hash.ToLower() | Out-File -Encoding ascii -NoNewline out/EasyNoise.exe.sha256
