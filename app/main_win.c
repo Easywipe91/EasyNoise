@@ -80,6 +80,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define TRAY_ID 1
 
 static void start_update_check(BOOL manual);
+enum { JOB_STARTUP, JOB_AUTOSTART, JOB_DECK };
+static void start_bg_job(int kind, BOOL autostart, BOOL deck);
 static void offer_update(void);
 
 enum {
@@ -2003,8 +2005,6 @@ static void on_hscroll(LPARAM lparam)
 /* ------------------------------------------------------------------------- */
 /* Background jobs: autostart, Stream Deck plugin                            */
 /* ------------------------------------------------------------------------- */
-
-enum { JOB_STARTUP, JOB_AUTOSTART, JOB_DECK };
 
 struct bg_job {
 	int kind;
