@@ -173,6 +173,9 @@ static const struct voice {
 	{L"Funk", L"Radio", 0, EN_VFX_RADIO},
 	{L"Halle", L"Hall", 0, EN_VFX_HALL},
 	{L"Echo", L"Echo", 0, EN_VFX_ECHO},
+	{L"Vocoder", L"Vocoder", 0, EN_VFX_VOCODER},
+	{L"Chor", L"Choir", 0, EN_VFX_CHOIR},
+	{L"Geist", L"Ghost", -2, EN_VFX_GHOST},
 };
 #define VOICE_COUNT ((int)(sizeof(g_voices) / sizeof(g_voices[0])))
 
@@ -1161,8 +1164,9 @@ static void create_controls(void)
 	SendMessageW(A.preset_combo, CB_LIMITTEXT, 40, 0);
 	{
 		static const WCHAR *de[EN_VFX_EFFECT_COUNT] = {L"Keiner (nur Tonhöhe)", L"Roboter", L"Funk / Radio", L"Halle",
-							      L"Echo"};
-		static const WCHAR *en[EN_VFX_EFFECT_COUNT] = {L"None (pitch only)", L"Robot", L"Radio", L"Hall", L"Echo"};
+							      L"Echo", L"Vocoder (Tonhöhe = Ton)", L"Chor", L"Geist"};
+		static const WCHAR *en[EN_VFX_EFFECT_COUNT] = {L"None (pitch only)", L"Robot", L"Radio", L"Hall", L"Echo",
+							      L"Vocoder (pitch = note)", L"Choir", L"Ghost"};
 		for (int i = 0; i < EN_VFX_EFFECT_COUNT; i++)
 			SendMessageW(A.vfx_combo, CB_ADDSTRING, 0, (LPARAM)(g_german ? de[i] : en[i]));
 	}

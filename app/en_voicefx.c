@@ -27,6 +27,13 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define ROBOT_HZ 55.0
 #define ECHO_MS 280.0
 #define FADE_MS 30.0
+#define VOCODER_HZ 98.0 /* carrier note at pitch 0 (G2) */
+#define MOD_MS 60.0
+
+static float coef_ms(double rate, double ms)
+{
+	return (float)(1.0 - exp(-1.0 / (rate * ms * 0.001)));
+}
 
 static float clampf(float v, float lo, float hi)
 {
@@ -69,8 +76,21 @@ static void design(double rate, double hz, bool high, float *b, float *a)
 	a[1] = (float)((1.0 - alpha) / a0);
 }
 
+static void design_bandpass(double rate, double hz, double q, float *b, float *a)
+{
+	const double w = 2.0 * PI * hz / rate;
+	const double alpha = sin(w) / (2.0 * q);
+	const double a0 = 1.0 + alpha;
+	b[0] = (float)(alpha / a0);
+	b[1] = 0.0f;
+	b[2] = (float)(-alpha / a0);
+	a[0] = (float)(-2.0 * cos(w) / a0);
+	a[1] = (float)((1.0 - alpha) / a0);
+}
+
 void en_vfx_free(struct en_vfx *v)
 {
+	free(v->mod);
 	free(v->pbuf);
 	free(v->comb);
 	free(v->echo);
@@ -116,6 +136,22 @@ bool en_vfx_init(struct en_vfx *v, double sample_rate)
 	v->echo_len = (size_t)(v->rate * ECHO_MS * 0.001) + 1;
 	v->echo = calloc(v->echo_len, sizeof(float));
 	ok = ok && v->echo;
+	v->mod_len = (size_t)(v->rate * MOD_MS * 0.001) + 4;
+	v->mod = calloc(v->mod_len, sizeof(float));
+	ok = ok && v->mod;
+
+	/* Vocoder bands, logarithmically spaced 120 Hz .. 7 kHz. */
+	for (int i = 0; i < EN_VFX_BANDS; i++) {
+		double hz = 120.0 * pow(7000.0 / 120.0, (double)i / (EN_VFX_BANDS - 1));
+		if (hz > v->rate * 0.45)
+			hz = v->rate * 0.45;
+		design_bandpass(v->rate, hz, 5.0, v->voc_b[i], v->voc_a[i]);
+	}
+	v->voc_env_att = coef_ms(v->rate, 4.0);
+	v->voc_env_rel = coef_ms(v->rate, 30.0);
+	design(v->rate, 5000.0, true, v->voc_hp_b, v->voc_hp_a);
+	design(v->rate, 250.0, true, v->ghost_hp_b, v->ghost_hp_a);
+	design_bandpass(v->rate, 2500.0, 0.7, v->ghost_bp_b, v->ghost_bp_a);
 	if (!ok) {
 		en_vfx_free(v);
 		return false;
@@ -150,6 +186,19 @@ void en_vfx_reset(struct en_vfx *v)
 	}
 	memset(v->echo, 0, v->echo_len * sizeof(float));
 	v->echo_pos = 0;
+	memset(v->voc_mod, 0, sizeof(v->voc_mod));
+	memset(v->voc_car, 0, sizeof(v->voc_car));
+	memset(v->voc_env, 0, sizeof(v->voc_env));
+	memset(v->voc_hp, 0, sizeof(v->voc_hp));
+	v->saw1 = v->saw2 = 0.0;
+	memset(v->mod, 0, v->mod_len * sizeof(float));
+	v->mod_pos = 0;
+	for (int i = 0; i <= EN_VFX_CHORUS_TAPS; i++)
+		v->lfo[i] = 0.29 * i;
+	v->noise = 22222u;
+	v->ghost_env = 0.0f;
+	memset(v->ghost_hp, 0, sizeof(v->ghost_hp));
+	memset(v->ghost_bp, 0, sizeof(v->ghost_bp));
 	v->mix = v->s.enabled ? 1.0f : 0.0f;
 }
 
@@ -252,6 +301,84 @@ static float hall(struct en_vfx *v, float x)
 	return x * 0.75f + y * 0.6f;
 }
 
+/* Channel vocoder: the voice's band levels shape a buzzing carrier chord. */
+static float vocoder(struct en_vfx *v, float x)
+{
+	const double f1 = VOCODER_HZ * pow(2.0, (double)v->s.pitch / 12.0);
+	const double f2 = f1 * 1.4983; /* a fifth above */
+	v->saw1 += f1 / v->rate;
+	v->saw1 -= floor(v->saw1);
+	v->saw2 += f2 / v->rate;
+	v->saw2 -= floor(v->saw2);
+	const float carrier = (float)(2.0 * v->saw1 - 1.0) * 0.6f + (float)(2.0 * v->saw2 - 1.0) * 0.4f;
+
+	float out = 0.0f;
+	for (int i = 0; i < EN_VFX_BANDS; i++) {
+		float m = biquad(x, v->voc_b[i], v->voc_a[i], v->voc_mod[i][0]);
+		m = biquad(m, v->voc_b[i], v->voc_a[i], v->voc_mod[i][1]);
+		const float level = fabsf(m);
+		v->voc_env[i] += (level - v->voc_env[i]) * (level > v->voc_env[i] ? v->voc_env_att : v->voc_env_rel);
+		float c = biquad(carrier, v->voc_b[i], v->voc_a[i], v->voc_car[i][0]);
+		c = biquad(c, v->voc_b[i], v->voc_a[i], v->voc_car[i][1]);
+		out += c * v->voc_env[i];
+	}
+	/* hiss sounds (s, f, t) straight from the voice keep it understandable */
+	const float hiss = biquad(x, v->voc_hp_b, v->voc_hp_a, v->voc_hp);
+	return out * 9.0f + hiss * 0.5f;
+}
+
+static float mod_read(const struct en_vfx *v, double delay)
+{
+	double pos = (double)v->mod_pos - delay;
+	while (pos < 0.0)
+		pos += (double)v->mod_len;
+	const size_t i0 = (size_t)pos % v->mod_len;
+	const size_t i1 = (i0 + 1) % v->mod_len;
+	const float frac = (float)(pos - floor(pos));
+	return v->mod[i0] + (v->mod[i1] - v->mod[i0]) * frac;
+}
+
+/* Chorus with three voices, each with its own slow drift in time and pitch. */
+static float choir(struct en_vfx *v, float x)
+{
+	static const double base_ms[EN_VFX_CHORUS_TAPS] = {14.0, 23.0, 33.0};
+	static const double depth_ms[EN_VFX_CHORUS_TAPS] = {5.0, 7.0, 6.0};
+	static const double rate_hz[EN_VFX_CHORUS_TAPS] = {0.43, 0.31, 0.57};
+	v->mod[v->mod_pos] = x;
+	float sum = x * 0.6f;
+	for (int t = 0; t < EN_VFX_CHORUS_TAPS; t++) {
+		v->lfo[t] += rate_hz[t] / v->rate;
+		v->lfo[t] -= floor(v->lfo[t]);
+		const double ms = base_ms[t] + depth_ms[t] * sin(2.0 * PI * v->lfo[t]);
+		sum += mod_read(v, ms * 0.001 * v->rate) * 0.5f;
+	}
+	v->mod_pos = (v->mod_pos + 1) % v->mod_len;
+	return sum * 0.75f;
+}
+
+/* Thin, wobbling voice with breath noise that follows the speech, far away
+ * in a hall. */
+static float ghost(struct en_vfx *v, float x)
+{
+	const float thin = biquad(x, v->ghost_hp_b, v->ghost_hp_a, v->ghost_hp);
+	v->mod[v->mod_pos] = thin;
+	v->lfo[EN_VFX_CHORUS_TAPS] += 0.7 / v->rate;
+	v->lfo[EN_VFX_CHORUS_TAPS] -= floor(v->lfo[EN_VFX_CHORUS_TAPS]);
+	const double ms = 12.0 + 6.0 * sin(2.0 * PI * v->lfo[EN_VFX_CHORUS_TAPS]);
+	const float wobble = mod_read(v, ms * 0.001 * v->rate);
+	v->mod_pos = (v->mod_pos + 1) % v->mod_len;
+
+	const float a = fabsf(x);
+	v->ghost_env += (a - v->ghost_env) * (a > v->ghost_env ? 0.01f : 0.0005f);
+	v->noise = v->noise * 1664525u + 1013904223u;
+	const float white = (float)((v->noise >> 9) & 0xffff) / 32768.0f - 1.0f;
+	const float breath = biquad(white, v->ghost_bp_b, v->ghost_bp_a, v->ghost_bp) * v->ghost_env * 2.5f;
+
+	const float dry = wobble * 0.7f + breath;
+	const float wet = hall(v, dry);
+	return wet * 0.9f;
+}
+
 static float echo(struct en_vfx *v, float x)
 {
 	const float delayed = v->echo[v->echo_pos];
@@ -275,8 +402,18 @@ void en_vfx_process(struct en_vfx *v, float *samples, size_t frames)
 			x = 0.0f;
 		x = clampf(x, -4.0f, 4.0f);
 
-		float y = pitch_shift(v, x);
+		/* The vocoder makes its own note from the pitch setting. */
+		float y = v->s.effect == EN_VFX_VOCODER ? x : pitch_shift(v, x);
 		switch (v->s.effect) {
+		case EN_VFX_VOCODER:
+			y = vocoder(v, y);
+			break;
+		case EN_VFX_CHOIR:
+			y = choir(v, y);
+			break;
+		case EN_VFX_GHOST:
+			y = ghost(v, y);
+			break;
 		case EN_VFX_ROBOT:
 			y = robot(v, y);
 			break;

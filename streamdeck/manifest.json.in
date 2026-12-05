@@ -149,6 +149,42 @@
       ]
     },
     {
+      "UUID": "com.easywipe91.easynoise.voice.vocoder",
+      "Name": "Stimme: Vocoder / Voice: Vocoder",
+      "Tooltip": "Schaltet auf diese Stimme, nochmal drücken = aus - switches to this voice, press again = off",
+      "Icon": "images/action_voicefx",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/voice_vocoder_off", "Name": "Aus / off" },
+        { "Image": "images/voice_vocoder_on", "Name": "An / on" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.voice.choir",
+      "Name": "Stimme: Chor / Voice: Choir",
+      "Tooltip": "Schaltet auf diese Stimme, nochmal drücken = aus - switches to this voice, press again = off",
+      "Icon": "images/action_voicefx",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/voice_choir_off", "Name": "Aus / off" },
+        { "Image": "images/voice_choir_on", "Name": "An / on" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.voice.ghost",
+      "Name": "Stimme: Geist / Voice: Ghost",
+      "Tooltip": "Schaltet auf diese Stimme, nochmal drücken = aus - switches to this voice, press again = off",
+      "Icon": "images/action_voicefx",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/voice_ghost_off", "Name": "Aus / off" },
+        { "Image": "images/voice_ghost_on", "Name": "An / on" }
+      ]
+    },
+    {
       "UUID": "com.easywipe91.easynoise.pitchup",
       "Name": "Stimme höher / Pitch up",
       "Tooltip": "Tonhöhe um einen Halbton ändern (Titel zeigt die Tonhöhe) - one semitone (title shows the pitch)",

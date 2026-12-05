@@ -117,6 +117,50 @@ int main(void)
 		}
 	}
 
+	/* Vocoder: silent without voice (the carrier does not leak), sings on
+	 * its own note with voice. */
+	{
+		en_vfx_free(&v);
+		en_vfx_init(&v, RATE);
+		s.enabled = true;
+		s.pitch = 0;
+		s.effect = EN_VFX_VOCODER;
+		en_vfx_configure(&v, &s);
+		en_vfx_reset(&v);
+		memset(x, 0, n * sizeof(float));
+		en_vfx_process(&v, x, n);
+		CHECK(rms(x, n) < 1e-6f, "vocoder silent without voice: %g", rms(x, n));
+		for (size_t i = 0; i < n; i++) /* a voice-like tone at 230 Hz with harmonics */
+			x[i] = 0.2f * (float)(sin(2.0 * PI * 230.0 * i / RATE) + 0.6 * sin(2.0 * PI * 460.0 * i / RATE) +
+					      0.4 * sin(2.0 * PI * 690.0 * i / RATE));
+		en_vfx_process(&v, x, n);
+		CHECK(rms(x + n / 2, n / 2) > 0.03f, "vocoder audible: %f", rms(x + n / 2, n / 2));
+		double f = dominant(x + n / 2, n / 2);
+		double r1 = fmod(f / 98.0, 1.0), r2 = fmod(f / 146.8, 1.0);
+		int on_carrier = r1 < 0.06 || r1 > 0.94 || r2 < 0.06 || r2 > 0.94;
+		CHECK(on_carrier, "vocoder output on the carrier notes, got %.0f Hz", f);
+	}
+
+	/* Choir and ghost keep the voice recognisable in level and stay
+	 * silent after it. */
+	for (int e = EN_VFX_CHOIR; e <= EN_VFX_GHOST; e++) {
+		en_vfx_free(&v);
+		en_vfx_init(&v, RATE);
+		s.enabled = true;
+		s.pitch = 0;
+		s.effect = e;
+		en_vfx_configure(&v, &s);
+		en_vfx_reset(&v);
+		sine(x, n, 220.0);
+		en_vfx_process(&v, x, n);
+		CHECK(rms(x + n / 2, n / 2) > 0.05f, "effect %d level %f", e, rms(x + n / 2, n / 2));
+		for (int k = 0; k < 3; k++) { /* reverb tails take a while */
+			memset(x, 0, n * sizeof(float));
+			en_vfx_process(&v, x, n);
+		}
+		CHECK(rms(x + n / 2, n / 2) < 1e-3f, "effect %d dies away: %g", e, rms(x + n / 2, n / 2));
+	}
+
 	/* Switching on and off fades (no click) and ends untouched. */
 	en_vfx_free(&v);
 	en_vfx_init(&v, RATE);

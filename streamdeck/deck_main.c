@@ -51,7 +51,7 @@ enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_
 #define STATE_PITCH_SHIFT 16
 
 /* Same order as g_voices in app/main_win.c. */
-static const char *const voice_ids[] = {"monster", "deep", "high", "robot", "radio", "hall", "echo"};
+static const char *const voice_ids[] = {"monster", "deep", "high", "robot", "radio", "hall", "echo", "vocoder", "choir", "ghost"};
 #define VOICE_COUNT ((int)(sizeof(voice_ids) / sizeof(voice_ids[0])))
 
 #define ACTION_PREFIX "com.easywipe91.easynoise."

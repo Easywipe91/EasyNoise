@@ -34,6 +34,9 @@ enum en_vfx_effect {
 	EN_VFX_RADIO,
 	EN_VFX_HALL,
 	EN_VFX_ECHO,
+	EN_VFX_VOCODER, /* robot singing voice; the pitch sets the carrier note */
+	EN_VFX_CHOIR,   /* several slightly different copies, like a group */
+	EN_VFX_GHOST,   /* breathy, wobbling, far away */
 	EN_VFX_EFFECT_COUNT,
 };
 
@@ -46,6 +49,8 @@ struct en_vfx_settings {
 };
 
 #define EN_VFX_COMBS 4
+#define EN_VFX_BANDS 16
+#define EN_VFX_CHORUS_TAPS 3
 #define EN_VFX_ALLPASSES 2
 
 struct en_vfx {
@@ -80,6 +85,26 @@ struct en_vfx {
 	/* echo */
 	float *echo;
 	size_t echo_len, echo_pos;
+
+	/* vocoder: band filters for voice and carrier, band envelopes */
+	float voc_b[EN_VFX_BANDS][3], voc_a[EN_VFX_BANDS][2];
+	float voc_mod[EN_VFX_BANDS][2][2]; /* two cascaded filters per band */
+	float voc_car[EN_VFX_BANDS][2][2];
+	float voc_env[EN_VFX_BANDS];
+	float voc_env_att, voc_env_rel;
+	double saw1, saw2; /* carrier phases */
+	float voc_hp_b[3], voc_hp_a[2], voc_hp[2]; /* hiss from the voice (s, t, f) */
+
+	/* choir and ghost: modulated delay line */
+	float *mod;
+	size_t mod_len, mod_pos;
+	double lfo[EN_VFX_CHORUS_TAPS + 1];
+
+	/* ghost */
+	unsigned noise;
+	float ghost_env;
+	float ghost_hp[2], ghost_hp_b[3], ghost_hp_a[2];
+	float ghost_bp[2], ghost_bp_b[3], ghost_bp_a[2];
 };
 
 void en_vfx_default_settings(struct en_vfx_settings *s);

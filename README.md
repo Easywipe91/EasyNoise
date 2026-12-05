@@ -91,9 +91,10 @@ weil Windows nur von Microsoft freigegebene Treiber lädt.
   *Kompressor* (gleicht laut und leise aus, mit „Lauter machen“) und
   *Limiter* (verhindert Übersteuern, standardmäßig an).
 - **Stimmverzerrer:** Tonhöhe ±12 Halbtöne (Monster bis Micky Maus) plus
-  Effekte Roboter, Funk/Radio, Halle und Echo – kombinierbar. Fertige
-  Stimmen (Monster, Tief, Hoch, Roboter, Funk, Halle, Echo) gibt es im
-  Tray-Menü und als eigene Stream-Deck-Tasten.
+  Effekte Roboter, Funk/Radio, Halle, Echo, Vocoder, Chor und Geist –
+  kombinierbar. Fertige Stimmen (Monster, Tief, Hoch, Roboter, Funk, Halle,
+  Echo, Vocoder, Chor, Geist) gibt es im Tray-Menü und als eigene
+  Stream-Deck-Tasten mit passendem Bild.
 - **Stummschalten** per Knopf, Tray-Menü, globalem **Hotkey** (funktioniert
   auch im Spiel) oder **Push-to-Talk** (Taste gedrückt halten). Stumm wird
   im Tray-Symbol rot angezeigt.
@@ -204,9 +205,10 @@ ship such a driver because Windows only loads drivers approved by Microsoft.
   loud and quiet speech, with make-up gain) and *limiter* (prevents clipping,
   on by default).
 - **Voice changer:** pitch ±12 semitones (monster to chipmunk) plus robot,
-  radio, hall and echo effects – combinable. Ready-made voices (monster, deep,
-  high, robot, radio, hall, echo) are in the tray menu and on their own Stream
-  Deck keys.
+  radio, hall, echo, vocoder, choir and ghost effects – combinable.
+  Ready-made voices (monster, deep, high, robot, radio, hall, echo, vocoder,
+  choir, ghost) are in the tray menu and on their own Stream Deck keys with
+  matching pictures.
 - **Mute** via button, tray menu, global **hotkey** (works in games too) or
   **push-to-talk** (hold a key). Muted shows as a red tray icon.
 - **Presets:** Standard, Natural, Warm, Clear, Podcast – plus your own (type a

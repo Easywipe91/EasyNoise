@@ -91,7 +91,125 @@ def label(d, w, text, y=0.80):
 
 
 VOICES = [("monster", "Monster"), ("deep", "Tief"), ("high", "Hoch"), ("robot", "Roboter"), ("radio", "Funk"),
-          ("hall", "Halle"), ("echo", "Echo")]
+          ("hall", "Halle"), ("echo", "Echo"), ("vocoder", "Vocoder"), ("choir", "Chor"), ("ghost", "Geist")]
+
+# --- pictograms for the voice keys: drawn in a box around (cx, cy) -------------
+def P(w, x, y, cx=0.5, cy=0.40, size=0.5):
+    """Maps unit coordinates (-1..1) of a pictogram to pixels."""
+    return (cx * w + x * size * w / 2, cy * w + y * size * w / 2)
+
+
+def pic_monster(d, w, c, bg):
+    # head with horns, eyes and a jagged mouth
+    d.polygon([P(w, -0.75, -0.35), P(w, -0.95, -1.0), P(w, -0.35, -0.6)], fill=c)
+    d.polygon([P(w, 0.75, -0.35), P(w, 0.95, -1.0), P(w, 0.35, -0.6)], fill=c)
+    d.ellipse([P(w, -0.8, -0.7), P(w, 0.8, 0.95)], fill=c)
+    for ex in (-0.33, 0.33):
+        d.polygon([P(w, ex - 0.2, -0.2), P(w, ex + 0.2, -0.05), P(w, ex - 0.15, 0.08)], fill=bg)
+    pts = [P(w, -0.5, 0.35)]
+    for i in range(7):
+        pts.append(P(w, -0.5 + (i + 0.5) / 7 * 1.0, 0.55 if i % 2 == 0 else 0.35))
+    pts += [P(w, 0.5, 0.35), P(w, 0.35, 0.72), P(w, -0.35, 0.72)]
+    d.polygon(pts, fill=bg)
+
+
+def pic_arrow(d, w, c, bg, up):
+    s = -1 if up else 1
+    d.rounded_rectangle([P(w, -0.18, -0.55 * s if not up else -0.2)[0], min(P(w, 0, -0.75)[1], P(w, 0, 0.75)[1]),
+                         P(w, 0.18, 0)[0], max(P(w, 0, -0.75)[1], P(w, 0, 0.75)[1])], radius=int(w * 0.03), fill=c)
+    tip = P(w, 0, 1.0 * s)
+    d.polygon([P(w, -0.65, 0.2 * s), P(w, 0.65, 0.2 * s), tip], fill=c)
+
+
+def pic_deep(d, w, c, bg):
+    pic_arrow(d, w, c, bg, False)
+
+
+def pic_high(d, w, c, bg):
+    pic_arrow(d, w, c, bg, True)
+
+
+def pic_robot(d, w, c, bg):
+    lw = int(w * 0.035)
+    d.line([P(w, 0, -0.62), P(w, 0, -0.92)], fill=c, width=lw)
+    d.ellipse([P(w, -0.12, -1.04), P(w, 0.12, -0.8)], fill=c)
+    d.rounded_rectangle([P(w, -0.8, -0.62), P(w, 0.8, 0.85)], radius=int(w * 0.06), fill=c)
+    d.rounded_rectangle([P(w, -1.0, -0.2), P(w, -0.8, 0.35)], radius=int(w * 0.02), fill=c)
+    d.rounded_rectangle([P(w, 0.8, -0.2), P(w, 1.0, 0.35)], radius=int(w * 0.02), fill=c)
+    for ex in (-0.38, 0.38):
+        d.ellipse([P(w, ex - 0.2, -0.35), P(w, ex + 0.2, 0.05)], fill=bg)
+    d.rounded_rectangle([P(w, -0.5, 0.35), P(w, 0.5, 0.6)], radius=int(w * 0.02), fill=bg)
+    for gx in (-0.25, 0.0, 0.25):
+        d.line([P(w, gx, 0.35), P(w, gx, 0.6)], fill=c, width=max(1, lw // 2))
+
+
+def pic_radio(d, w, c, bg):
+    # walkie-talkie
+    lw = int(w * 0.04)
+    d.line([P(w, 0.35, -0.45), P(w, 0.35, -1.0)], fill=c, width=lw)
+    d.rounded_rectangle([P(w, -0.5, -0.5), P(w, 0.5, 1.0)], radius=int(w * 0.05), fill=c)
+    d.rounded_rectangle([P(w, -0.32, -0.32), P(w, 0.32, 0.12)], radius=int(w * 0.02), fill=bg)
+    for gy in (0.35, 0.55, 0.75):
+        d.line([P(w, -0.3, gy), P(w, 0.3, gy)], fill=bg, width=max(1, lw // 2))
+
+
+def pic_hall(d, w, c, bg):
+    # building with columns
+    d.polygon([P(w, -1.0, -0.45), P(w, 0, -1.0), P(w, 1.0, -0.45)], fill=c)
+    d.rectangle([P(w, -0.95, -0.4), P(w, 0.95, -0.28)], fill=c)
+    for i in range(4):
+        x = -0.72 + i * 0.48
+        d.rectangle([P(w, x - 0.1, -0.22), P(w, x + 0.1, 0.72)], fill=c)
+    d.rectangle([P(w, -1.0, 0.78), P(w, 1.0, 0.95)], fill=c)
+
+
+def pic_echo(d, w, c, bg):
+    # speaker with sound waves
+    d.rectangle([P(w, -0.95, -0.25), P(w, -0.6, 0.25)], fill=c)
+    d.polygon([P(w, -0.6, -0.25), P(w, -0.2, -0.65), P(w, -0.2, 0.65), P(w, -0.6, 0.25)], fill=c)
+    lw = int(w * 0.04)
+    for r in (0.35, 0.65, 0.95):
+        d.arc([P(w, -0.2 - r, -r), P(w, -0.2 + r, r)], -50, 50, fill=c, width=lw)
+
+
+def pic_vocoder(d, w, c, bg):
+    # keyboard with a wave above
+    d.rounded_rectangle([P(w, -1.0, 0.05), P(w, 1.0, 0.95)], radius=int(w * 0.03), fill=c)
+    for i in range(1, 7):
+        x = -1.0 + i * 2.0 / 7
+        d.line([P(w, x, 0.05), P(w, x, 0.95)], fill=bg, width=max(1, int(w * 0.012)))
+    for i in (0, 1, 3, 4, 5):
+        x = -1.0 + (i + 1) * 2.0 / 7
+        d.rectangle([P(w, x - 0.1, 0.05), P(w, x + 0.1, 0.55)], fill=bg)
+    pts = [P(w, -1.0 + t / 40 * 2.0, -0.45 + 0.35 * __import__("math").sin(t / 40 * 4 * 3.14159)) for t in range(41)]
+    d.line(pts, fill=c, width=int(w * 0.04), joint="curve")
+
+
+def pic_choir(d, w, c, bg):
+    # three singers
+    for x, y, r in ((-0.6, -0.15, 0.26), (0.6, -0.15, 0.26), (0.0, -0.45, 0.3)):
+        d.ellipse([P(w, x - r, y - r), P(w, x + r, y + r)], fill=c)
+        d.pieslice([P(w, x - r * 2.1, y + r * 1.25), P(w, x + r * 2.1, y + r * 5.6)], 180, 360, fill=c)
+    d.ellipse([P(w, -0.36, -0.95), P(w, 0.36, -0.75)], outline=bg, width=0)
+
+
+def pic_ghost(d, w, c, bg):
+    # dome, wavy hem, eyes
+    d.pieslice([P(w, -0.75, -1.0), P(w, 0.75, 0.5)], 180, 360, fill=c)
+    d.rectangle([P(w, -0.75, -0.25), P(w, 0.75, 0.7)], fill=c)
+    for i in range(3):
+        x0 = -0.75 + i * 0.5
+        d.pieslice([P(w, x0, 0.45), P(w, x0 + 0.5, 0.95)], 0, 180, fill=c)
+    for i in range(1, 3):
+        x0 = -0.75 + i * 0.5
+        d.pieslice([P(w, x0 - 0.12, 0.55), P(w, x0 + 0.12, 0.85)], 180, 360, fill=bg)
+    for ex in (-0.28, 0.28):
+        d.ellipse([P(w, ex - 0.13, -0.45), P(w, ex + 0.13, -0.1)], fill=bg)
+    d.ellipse([P(w, -0.12, 0.0), P(w, 0.12, 0.3)], fill=bg)
+
+
+PICTOS = {"monster": pic_monster, "deep": pic_deep, "high": pic_high, "robot": pic_robot, "radio": pic_radio,
+          "hall": pic_hall, "echo": pic_echo, "vocoder": pic_vocoder, "choir": pic_choir, "ghost": pic_ghost}
 
 
 def label_fit(d, w, text, y=0.80):
@@ -150,9 +268,10 @@ def main():
     key("voicefx_off", GREY, lambda d, w: (mic(d, w, 0.5, 0.36, 0.45, (190, 190, 195, 255)), label(d, w, "FX")))
 
     for vid, name in VOICES:
-        key("voice_%s_on" % vid, PURPLE, lambda d, w, n=name: (mic(d, w, 0.5, 0.34, 0.42), label_fit(d, w, n)))
+        key("voice_%s_on" % vid, PURPLE,
+            lambda d, w, n=name, v=vid: (PICTOS[v](d, w, WHITE, PURPLE[0] + (255,)), label_fit(d, w, n)))
         key("voice_%s_off" % vid, GREY,
-            lambda d, w, n=name: (mic(d, w, 0.5, 0.34, 0.42, (190, 190, 195, 255)), label_fit(d, w, n)))
+            lambda d, w, n=name, v=vid: (PICTOS[v](d, w, (190, 190, 195, 255), GREY[0] + (255,)), label_fit(d, w, n)))
 
     key("pitch_up", PURPLE, lambda d, w: (mic(d, w, 0.3, 0.38, 0.42), sign(d, w, "+")))
     key("pitch_down", PURPLE, lambda d, w: (mic(d, w, 0.3, 0.38, 0.42), sign(d, w, "-")))
