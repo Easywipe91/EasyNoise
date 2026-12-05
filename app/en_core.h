@@ -19,7 +19,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 /* The audio pipeline of the standalone app, independent of Windows so it can
  * be tested anywhere:
  *
- *   microphone samples --push--> DeepFilterNet --> voice EQ --> gate/compressor/limiter
+ *   microphone samples --push--> DeepFilterNet --> voice EQ --> voice changer --> gate/compressor/limiter
  *                                --> mute --> buffer --pull--> output device
  *
  * The microphone and the output device run on different clocks, so the buffer
@@ -37,6 +37,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "../src/easynoise-eq.h"
 #include "en_dynamics.h"
+#include "en_voicefx.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,6 +50,7 @@ struct en_core_params {
 	float atten_db;   /* maximum noise reduction in dB, >= 100 means unlimited */
 	float post_filter; /* post filter strength, 0 = off */
 	struct en_eq_settings eq;
+	struct en_vfx_settings vfx;
 	struct en_dyn_settings dyn;
 	bool muted; /* output fades to silence (the stream keeps running) */
 };

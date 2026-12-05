@@ -53,6 +53,18 @@
       ]
     },
     {
+      "UUID": "com.easywipe91.easynoise.voicefx",
+      "Name": "Stimmverzerrer / Voice changer",
+      "Tooltip": "Stimmverzerrer an/aus - toggle the voice changer",
+      "Icon": "images/action_voicefx",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/voicefx_on", "Name": "An / on" },
+        { "Image": "images/voicefx_off", "Name": "Aus / off" }
+      ]
+    },
+    {
       "UUID": "com.easywipe91.easynoise.preset",
       "Name": "Nächstes Preset / Next preset",
       "Tooltip": "Wechselt zum nächsten Preset - switches to the next preset",

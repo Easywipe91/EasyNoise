@@ -14,6 +14,7 @@ BLUE = ((40, 120, 230), (30, 70, 170))
 RED = ((230, 60, 60), (160, 25, 25))
 GREEN = ((60, 190, 90), (25, 120, 50))
 GREY = ((90, 94, 104), (55, 58, 66))
+PURPLE = ((150, 80, 230), (90, 40, 160))
 WHITE = (255, 255, 255, 255)
 
 
@@ -89,6 +90,11 @@ def label(d, w, text, y=0.80):
     d.text(((w - tw) / 2, w * y - w * 0.09), text, font=font, fill=WHITE)
 
 
+def label_small(d, w, text):
+    font = ImageFont.truetype(FONT, int(w * 0.36))
+    d.text((w * 0.52, w * 0.28), text, font=font, fill=WHITE)
+
+
 def key(name, colors, draw):
     for size, suffix in ((72, ""), (144, "@2x")):
         img = canvas(size)
@@ -117,12 +123,15 @@ def main():
     key("filter_on", BLUE, lambda d, w: waves(d, w, 0.5, 0.5, 0.7))
     key("filter_off", GREY, lambda d, w: (waves(d, w, 0.5, 0.5, 0.7, (190, 190, 195, 255)), slash(d, w, WHITE, (55, 58, 66, 255))))
     key("preset", BLUE, lambda d, w: sliders(d, w, 0.5, 0.5, 0.62))
+    key("voicefx_on", PURPLE, lambda d, w: (mic(d, w, 0.5, 0.36, 0.45), label(d, w, "FX")))
+    key("voicefx_off", GREY, lambda d, w: (mic(d, w, 0.5, 0.36, 0.45, (190, 190, 195, 255)), label(d, w, "FX")))
 
     # Action list icons (white on transparent) and category icon
     glyph("action_mute", (20, 40), lambda d, w: mic(d, w, 0.5, 0.47, 0.95))
     glyph("action_ptt", (20, 40), lambda d, w: mic(d, w, 0.5, 0.47, 0.95))
     glyph("action_filter", (20, 40), lambda d, w: waves(d, w, 0.5, 0.5, 1.0))
     glyph("action_preset", (20, 40), lambda d, w: sliders(d, w, 0.5, 0.5, 0.95))
+    glyph("action_voicefx", (20, 40), lambda d, w: (mic(d, w, 0.3, 0.47, 0.8), label_small(d, w, "FX")))
     glyph("category", (28, 56), lambda d, w: waves(d, w, 0.5, 0.5, 1.0))
 
     # Plugin icon: the app icon

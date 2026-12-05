@@ -90,6 +90,9 @@ weil Windows nur von Microsoft freigegebene Treiber lädt.
 - **Lautstärke-Regelung:** *Noise Gate* (Sprechpausen ganz stumm),
   *Kompressor* (gleicht laut und leise aus, mit „Lauter machen“) und
   *Limiter* (verhindert Übersteuern, standardmäßig an).
+- **Stimmverzerrer:** Tonhöhe ±12 Halbtöne (Monster bis Micky Maus) plus
+  Effekte Roboter, Funk/Radio, Halle und Echo – kombinierbar, per Tray-Menü
+  oder Stream-Deck-Taste schaltbar.
 - **Stummschalten** per Knopf, Tray-Menü, globalem **Hotkey** (funktioniert
   auch im Spiel) oder **Push-to-Talk** (Taste gedrückt halten). Stumm wird
   im Tray-Symbol rot angezeigt.
@@ -98,10 +101,10 @@ weil Windows nur von Microsoft freigegebene Treiber lädt.
 - **Vorher / Nachher:** 5 Sekunden aufnehmen und Original und gefilterte
   Fassung (mit den aktuellen Einstellungen) über die Lautsprecher vergleichen.
 - **Tray-Menü** (Rechtsklick): Stumm, Rauschunterdrückung, Equalizer,
-  Kompressor, Preset wechseln, Beenden.
+  Kompressor, Stimmverzerrer, Preset wechseln, Beenden.
 - **Stream-Deck-Plugin** (wählbar im Installer, wenn die Stream-Deck-Software
   installiert ist): Tasten für *Stummschalten*, *Push-to-Talk*,
-  *Rauschfilter* und *Nächstes Preset*, mit eigenen Symbolen, die den
+  *Rauschfilter*, *Stimmverzerrer* und *Nächstes Preset*, mit eigenen Symbolen, die den
   aktuellen Zustand zeigen. Läuft EasyNoise nicht, startet die Taste es.
   Das Plugin steckt in der EXE: EasyNoise installiert es selbst und hält es
   nach Updates aktuell (abschaltbar).
@@ -198,6 +201,9 @@ ship such a driver because Windows only loads drivers approved by Microsoft.
 - **Level control:** *noise gate* (silent pauses), *compressor* (evens out
   loud and quiet speech, with make-up gain) and *limiter* (prevents clipping,
   on by default).
+- **Voice changer:** pitch ±12 semitones (monster to chipmunk) plus robot,
+  radio, hall and echo effects – combinable, switchable from the tray menu or
+  a Stream Deck key.
 - **Mute** via button, tray menu, global **hotkey** (works in games too) or
   **push-to-talk** (hold a key). Muted shows as a red tray icon.
 - **Presets:** Standard, Natural, Warm, Clear, Podcast – plus your own (type a
@@ -205,10 +211,10 @@ ship such a driver because Windows only loads drivers approved by Microsoft.
 - **Before / after:** record 5 seconds and compare the original with the
   filtered version (current settings) on your speakers.
 - **Tray menu** (right click): mute, noise suppression, equalizer,
-  compressor, switch preset, exit.
+  compressor, voice changer, switch preset, exit.
 - **Stream Deck plugin** (optional in the installer when the Stream Deck
-  software is installed): keys for *Mute*, *Push-to-Talk*, *Noise filter* and
-  *Next preset*, with icons that show the current state. If EasyNoise is not
+  software is installed): keys for *Mute*, *Push-to-Talk*, *Noise filter*,
+  *Voice changer* and *Next preset*, with icons that show the current state. If EasyNoise is not
   running, pressing a key starts it. The plugin is built into the exe:
   EasyNoise installs it itself and keeps it up to date after updates (can be
   turned off).
@@ -246,7 +252,7 @@ cmake --install build_x64 --prefix release --config RelWithDebInfo
 | Path | Content |
 | --- | --- |
 | `src/` | OBS filter, voice equalizer, plugin entry |
-| `app/` | EasyNoise.exe: audio chain (`en_core.c`), gate/compressor/limiter (`en_dynamics.c`), Windows audio, UI, updater, self test |
+| `app/` | EasyNoise.exe: audio chain (`en_core.c`), voice changer (`en_voicefx.c`), gate/compressor/limiter (`en_dynamics.c`), Windows audio, UI, updater, self test |
 | `streamdeck/` | Stream Deck plugin (`EasyNoiseDeck.exe`, manifest, images) |
 | `installer/` | Inno Setup script |
 | `deepfilter/` | Rust library exposing DeepFilterNet through a small C interface |

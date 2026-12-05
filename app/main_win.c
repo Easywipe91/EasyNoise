@@ -124,6 +124,9 @@ enum {
 	ID_TEST_STOP,
 	ID_AUTO_UPDATE,
 	ID_DECK_AUTO,
+	ID_VFX_ENABLED,
+	ID_VFX_PITCH,
+	ID_VFX_EFFECT,
 	ID_UPDATE_BUTTON,
 	ID_VERSION,
 	ID_STATUS,
@@ -134,15 +137,17 @@ enum {
 	ID_TRAY_MUTE,
 	ID_TRAY_EQ,
 	ID_TRAY_COMP,
+	ID_TRAY_VFX,
 	ID_TRAY_PRESET = 300, /* + preset index */
 };
 
-enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_TOGGLE_FILTER, REMOTE_NEXT_PRESET };
+enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_TOGGLE_FILTER, REMOTE_NEXT_PRESET, REMOTE_TOGGLE_VOICEFX };
 #define STATE_ALIVE 1
 #define STATE_MUTED 2 /* nothing goes out right now */
 #define STATE_FILTER 4
 #define STATE_PTT_MODE 8
 #define STATE_TALKING 16 /* push-to-talk held */
+#define STATE_VOICEFX 32 /* voice changer on */
 
 #define ATTEN_MIN 6
 #define ATTEN_MAX 100
@@ -194,6 +199,9 @@ struct settings {
 	BOOL autostart;
 	BOOL auto_update;
 	BOOL deck_auto; /* install / update the Stream Deck plugin by itself */
+	int vfx_enabled;
+	int vfx_pitch;  /* semitones */
+	int vfx_effect; /* enum en_vfx_effect */
 };
 
 static void sound_defaults(struct sound *s)
@@ -226,6 +234,9 @@ static void settings_defaults(struct settings *s)
 	s->autostart = FALSE;
 	s->auto_update = TRUE;
 	s->deck_auto = TRUE;
+	s->vfx_enabled = FALSE;
+	s->vfx_pitch = -4;
+	s->vfx_effect = EN_VFX_NONE;
 }
 
 static int clamp_int(int v, int lo, int hi)
@@ -320,6 +331,9 @@ static void settings_load(struct settings *s)
 	s->autostart = GetPrivateProfileIntW(L"app", L"autostart", s->autostart, path) != 0;
 	s->auto_update = GetPrivateProfileIntW(L"app", L"auto_update", s->auto_update, path) != 0;
 	s->deck_auto = GetPrivateProfileIntW(L"app", L"streamdeck_auto", s->deck_auto, path) != 0;
+	s->vfx_enabled = ini_read_value(L"voicefx", L"enabled", s->vfx_enabled, 0, 1, path);
+	s->vfx_pitch = ini_read_value(L"voicefx", L"pitch", s->vfx_pitch, -EN_VFX_PITCH_RANGE, EN_VFX_PITCH_RANGE, path);
+	s->vfx_effect = ini_read_value(L"voicefx", L"effect", s->vfx_effect, 0, EN_VFX_EFFECT_COUNT - 1, path);
 }
 
 static void settings_save(const struct settings *s)
@@ -337,6 +351,9 @@ static void settings_save(const struct settings *s)
 	ini_write_int(L"app", L"autostart", s->autostart, path);
 	ini_write_int(L"app", L"auto_update", s->auto_update, path);
 	ini_write_int(L"app", L"streamdeck_auto", s->deck_auto, path);
+	ini_write_int(L"voicefx", L"enabled", s->vfx_enabled + 100, path);
+	ini_write_int(L"voicefx", L"pitch", s->vfx_pitch + 100, path);
+	ini_write_int(L"voicefx", L"effect", s->vfx_effect + 100, path);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -557,6 +574,7 @@ static struct app {
 	HWND gate_check, gate_slider, gate_value;
 	HWND comp_check, comp_slider, comp_value, makeup_slider, makeup_value;
 	HWND limiter_check;
+	HWND vfx_check, vfx_slider, vfx_value, vfx_combo;
 	HWND mute_button, hotkey_mode_combo, hotkey_ctrl, hotkey_label;
 	HWND preset_combo, preset_delete;
 	HWND test_record, test_original, test_filtered, test_stop, test_label;
@@ -620,6 +638,9 @@ static struct en_core_params make_params(void)
 	p.dyn.comp_ratio = 1.5f + 0.45f * (float)A.cfg.snd.comp_strength;
 	p.dyn.comp_makeup_db = (float)A.cfg.snd.comp_makeup;
 	p.dyn.limiter = A.cfg.snd.limiter;
+	p.vfx.enabled = A.cfg.vfx_enabled != 0;
+	p.vfx.pitch = A.cfg.vfx_pitch;
+	p.vfx.effect = A.cfg.vfx_effect;
 	p.muted = A.sent_muted;
 	return p;
 }
@@ -851,6 +872,19 @@ static void show_dyn_text(void)
 	SetWindowTextW(A.makeup_value, text);
 }
 
+static void show_vfx_state(void)
+{
+	WCHAR text[32];
+	if (A.cfg.vfx_pitch == 0)
+		wcscpy_s(text, 32, TR("normal", "normal"));
+	else
+		swprintf_s(text, 32, TR("%+d HT", "%+d st"), A.cfg.vfx_pitch);
+	SetWindowTextW(A.vfx_value, text);
+	EnableWindow(A.vfx_slider, A.cfg.vfx_enabled);
+	EnableWindow(A.vfx_value, A.cfg.vfx_enabled);
+	EnableWindow(A.vfx_combo, A.cfg.vfx_enabled);
+}
+
 static void enable_dyn_controls(void)
 {
 	EnableWindow(A.gate_slider, A.cfg.snd.gate);
@@ -925,6 +959,20 @@ static void create_controls(void)
 		y += 30;
 	}
 	y += 14;
+
+	make_control(L"BUTTON", TR("Stimmverzerrer", "Voice changer"), BS_GROUPBOX, left - 4, y, width + 8, 108, -1);
+	y += 22;
+	A.vfx_check = make_control(L"BUTTON", TR("Stimmverzerrer aktiv", "Voice changer on"), BS_AUTOCHECKBOX | WS_TABSTOP,
+				   left + 10, y, 200, 20, ID_VFX_ENABLED);
+	y += 26;
+	make_label(TR("Tonhöhe:", "Pitch:"), left + 10, y + 3, 130, 18);
+	A.vfx_slider = make_slider(left + 142, y, 230, ID_VFX_PITCH, -EN_VFX_PITCH_RANGE, EN_VFX_PITCH_RANGE);
+	A.vfx_value = make_label(L"", left + 380, y + 3, 70, 18);
+	y += 30;
+	make_label(TR("Effekt:", "Effect:"), left + 10, y + 4, 130, 18);
+	A.vfx_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left + 142, y, 300, 200,
+				   ID_VFX_EFFECT);
+	y += 44;
 
 	make_label(TR("Eingang:", "Input:"), left, y + 1, 62, 18);
 	A.meter_in = make_control(PROGRESS_CLASSW, L"", PBS_SMOOTH, left + 64, y, width - 64, 14, ID_METER_IN);
@@ -1029,6 +1077,13 @@ static void create_controls(void)
 	SendMessageW(A.hotkey_mode_combo, CB_ADDSTRING, 0, (LPARAM)TR("Stumm an/aus", "Toggle mute"));
 	SendMessageW(A.hotkey_mode_combo, CB_ADDSTRING, 0, (LPARAM)TR("Push-to-Talk (gedrückt halten)", "Push-to-talk (hold)"));
 	SendMessageW(A.preset_combo, CB_LIMITTEXT, 40, 0);
+	{
+		static const WCHAR *de[EN_VFX_EFFECT_COUNT] = {L"Keiner (nur Tonhöhe)", L"Roboter", L"Funk / Radio", L"Halle",
+							      L"Echo"};
+		static const WCHAR *en[EN_VFX_EFFECT_COUNT] = {L"None (pitch only)", L"Robot", L"Radio", L"Hall", L"Echo"};
+		for (int i = 0; i < EN_VFX_EFFECT_COUNT; i++)
+			SendMessageW(A.vfx_combo, CB_ADDSTRING, 0, (LPARAM)(g_german ? de[i] : en[i]));
+	}
 
 	/* Font */
 	NONCLIENTMETRICSW ncm;
@@ -1066,6 +1121,11 @@ static void load_controls(void)
 	SendMessageW(A.makeup_slider, TBM_SETPOS, TRUE, snd->comp_makeup);
 	SendMessageW(A.limiter_check, BM_SETCHECK, snd->limiter ? BST_CHECKED : BST_UNCHECKED, 0);
 	show_dyn_text();
+
+	SendMessageW(A.vfx_check, BM_SETCHECK, A.cfg.vfx_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.vfx_slider, TBM_SETPOS, TRUE, A.cfg.vfx_pitch);
+	SendMessageW(A.vfx_combo, CB_SETCURSEL, (WPARAM)A.cfg.vfx_effect, 0);
+	show_vfx_state();
 
 	SendMessageW(A.hotkey_mode_combo, CB_SETCURSEL, (WPARAM)A.cfg.hotkey_mode, 0);
 	SendMessageW(A.hotkey_ctrl, HKM_SETHOTKEY, (WPARAM)A.cfg.hotkey, 0);
@@ -1464,6 +1524,9 @@ static LRESULT on_remote(WPARAM command)
 	case REMOTE_NEXT_PRESET:
 		next_preset();
 		break;
+	case REMOTE_TOGGLE_VOICEFX:
+		on_command(MAKEWPARAM(ID_TRAY_VFX, 0), 0);
+		break;
 	default:
 		break;
 	}
@@ -1476,6 +1539,8 @@ static LRESULT on_remote(WPARAM command)
 		state |= STATE_PTT_MODE;
 	if (A.ptt_key || A.ptt_remote)
 		state |= STATE_TALKING;
+	if (A.cfg.vfx_enabled)
+		state |= STATE_VOICEFX;
 	return state;
 }
 
@@ -1664,6 +1729,7 @@ static void tray_menu(void)
 		    TR("Rauschunterdrückung", "Noise suppression"));
 	AppendMenuW(menu, MF_STRING | (A.cfg.snd.eq_enabled ? MF_CHECKED : 0), ID_TRAY_EQ, TR("Equalizer", "Equalizer"));
 	AppendMenuW(menu, MF_STRING | (A.cfg.snd.comp ? MF_CHECKED : 0), ID_TRAY_COMP, TR("Kompressor", "Compressor"));
+	AppendMenuW(menu, MF_STRING | (A.cfg.vfx_enabled ? MF_CHECKED : 0), ID_TRAY_VFX, TR("Stimmverzerrer", "Voice changer"));
 	AppendMenuW(menu, MF_POPUP, (UINT_PTR)presets, TR("Preset", "Preset"));
 	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
 	AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, TR("Beenden", "Exit"));
@@ -1863,6 +1929,25 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 			sound_changed();
 		}
 		break;
+	case ID_VFX_ENABLED:
+	case ID_TRAY_VFX:
+		if (id == ID_TRAY_VFX || code == BN_CLICKED) {
+			if (id == ID_TRAY_VFX)
+				A.cfg.vfx_enabled = !A.cfg.vfx_enabled;
+			else
+				A.cfg.vfx_enabled = SendMessageW(A.vfx_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			SendMessageW(A.vfx_check, BM_SETCHECK, A.cfg.vfx_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+			show_vfx_state();
+			sound_changed();
+		}
+		break;
+	case ID_VFX_EFFECT:
+		if (code == CBN_SELCHANGE) {
+			int sel = (int)SendMessageW(A.vfx_combo, CB_GETCURSEL, 0, 0);
+			A.cfg.vfx_effect = clamp_int(sel, 0, EN_VFX_EFFECT_COUNT - 1);
+			sound_changed();
+		}
+		break;
 	case ID_TRAY_EQ:
 		A.cfg.snd.eq_enabled = !A.cfg.snd.eq_enabled;
 		SendMessageW(A.eq_check, BM_SETCHECK, A.cfg.snd.eq_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -1980,6 +2065,9 @@ static void on_hscroll(LPARAM lparam)
 	if (slider == A.atten_slider) {
 		A.cfg.snd.atten = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), ATTEN_MIN, ATTEN_MAX);
 		show_atten_text();
+	} else if (slider == A.vfx_slider) {
+		A.cfg.vfx_pitch = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), -EN_VFX_PITCH_RANGE, EN_VFX_PITCH_RANGE);
+		show_vfx_state();
 	} else if (slider == A.gate_slider) {
 		A.cfg.snd.gate_db = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), GATE_MIN, GATE_MAX);
 		show_dyn_text();

@@ -282,6 +282,16 @@ jobs:
           Send '{"action":"com.easywipe91.easynoise.filter","event":"keyDown","context":"K3","payload":{"state":1}}'
           Start-Sleep -Milliseconds 300
           if (((Remote 0) -band 4) -eq 0) { throw 'the filter key did not switch the filter on' }
+          # Voice changer key: off at start (state 1 = off image), switches on.
+          Send '{"action":"com.easywipe91.easynoise.voicefx","event":"willAppear","context":"K5","payload":{"state":1}}'
+          if ((Remote 0) -band 32) { throw 'voice changer on at start' }
+          Send '{"action":"com.easywipe91.easynoise.voicefx","event":"keyDown","context":"K5","payload":{"state":1}}'
+          $m = Receive
+          Expect $m '"context":"K5","payload":\{"state":0\}' 'voice changer key not shown as on'
+          if (((Remote 0) -band 32) -eq 0) { throw 'the key did not switch the voice changer on' }
+          Remote 6 | Out-Null
+          $m = Receive
+          Expect $m '"context":"K5","payload":\{"state":1\}' 'voice changer key does not follow the app'
           Send '{"action":"com.easywipe91.easynoise.preset","event":"keyDown","context":"K4","payload":{"state":0}}'
           $m = Receive
           Expect $m '"event":"showOk","context":"K4"' 'preset key not confirmed'

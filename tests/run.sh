@@ -40,14 +40,14 @@ $CC -std=gnu17 -g -O1 $WARNINGS -fsanitize=address,undefined -fno-sanitize-recov
 # 4. The standalone app's audio pipeline: exact sample checks against the
 #    delay-line stand-in, clock drift, underruns, parameters.
 $CC -std=gnu17 -g -O1 $WARNINGS -fsanitize=address,undefined -fno-sanitize-recover=all \
-	"$ROOT/app/en_core.c" "$ROOT/app/en_dynamics.c" "$ROOT/src/easynoise-eq.c" "$HERE/mock_df.c" "$HERE/core_test.c" \
+	"$ROOT/app/en_core.c" "$ROOT/app/en_dynamics.c" "$ROOT/app/en_voicefx.c" "$ROOT/src/easynoise-eq.c" "$HERE/mock_df.c" "$HERE/core_test.c" \
 	-lm -lpthread -o "$OUT/core_test"
 
 "$OUT/core_test"
 
 # 5. The built-in self test with the stand-in engine (pipeline only).
 $CC -std=gnu17 -g -O1 $WARNINGS -fsanitize=address,undefined -fno-sanitize-recover=all \
-	"$ROOT/app/en_core.c" "$ROOT/app/en_dynamics.c" "$ROOT/app/selftest.c" "$ROOT/src/easynoise-eq.c" "$HERE/mock_df.c" \
+	"$ROOT/app/en_core.c" "$ROOT/app/en_dynamics.c" "$ROOT/app/en_voicefx.c" "$ROOT/app/selftest.c" "$ROOT/src/easynoise-eq.c" "$HERE/mock_df.c" \
 	"$HERE/selftest_main.c" -lm -lpthread -o "$OUT/selftest"
 
 "$OUT/selftest" > /dev/null
@@ -69,3 +69,9 @@ $CC -std=gnu17 -g -O1 $WARNINGS -fsanitize=address,undefined -fno-sanitize-recov
 	"$ROOT/streamdeck/deck_proto.c" "$HERE/deck_proto_test.c" -o "$OUT/deck_proto_test"
 
 "$OUT/deck_proto_test"
+
+# 9. Voice changer.
+$CC -std=gnu17 -g -O1 $WARNINGS -fsanitize=address,undefined -fno-sanitize-recover=all \
+	"$ROOT/app/en_voicefx.c" "$HERE/voicefx_test.c" -lm -o "$OUT/voicefx_test"
+
+"$OUT/voicefx_test"

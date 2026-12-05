@@ -37,15 +37,16 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 /* Must match app/main_win.c. */
 #define EASYNOISE_WINDOW L"EasyNoiseWindow"
 #define WM_APP_REMOTE (WM_APP + 7)
-enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_TOGGLE_FILTER, REMOTE_NEXT_PRESET };
+enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_TOGGLE_FILTER, REMOTE_NEXT_PRESET, REMOTE_TOGGLE_VOICEFX };
 #define STATE_ALIVE 1
 #define STATE_MUTED 2
 #define STATE_FILTER 4
 #define STATE_PTT_MODE 8
 #define STATE_TALKING 16
+#define STATE_VOICEFX 32
 
 #define ACTION_PREFIX "com.easywipe91.easynoise."
-enum kind { KIND_NONE, KIND_MUTE, KIND_PTT, KIND_FILTER, KIND_PRESET };
+enum kind { KIND_NONE, KIND_MUTE, KIND_PTT, KIND_FILTER, KIND_PRESET, KIND_VOICEFX };
 
 #define MAX_KEYS 128
 
@@ -90,6 +91,8 @@ static enum kind kind_of(const char *action)
 		return KIND_FILTER;
 	if (strcmp(action, "preset") == 0)
 		return KIND_PRESET;
+	if (strcmp(action, "voicefx") == 0)
+		return KIND_VOICEFX;
 	return KIND_NONE;
 }
 
@@ -145,6 +148,8 @@ static int wanted_state(enum kind kind, LRESULT st)
 		return (st & STATE_TALKING) ? 1 : 0;
 	case KIND_FILTER:
 		return (st & STATE_FILTER) ? 0 : 1;
+	case KIND_VOICEFX:
+		return (st & STATE_VOICEFX) ? 0 : 1;
 	default:
 		return -1;
 	}
@@ -204,7 +209,7 @@ static void on_event(const char *json)
 		LeaveCriticalSection(&g_lock);
 	} else if (strcmp(ev.event, "keyDown") == 0 && kind != KIND_NONE) {
 		static const WPARAM commands[] = {0, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_TOGGLE_FILTER,
-						  REMOTE_NEXT_PRESET};
+						  REMOTE_NEXT_PRESET, REMOTE_TOGGLE_VOICEFX};
 		LRESULT st = remote(commands[kind]);
 		if (!(st & STATE_ALIVE)) {
 			/* Not running: start it; the key shows a warning. */

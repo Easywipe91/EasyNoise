@@ -149,6 +149,8 @@ if(WIN32)
     app/en_core.c
     app/en_dynamics.c
     app/en_dynamics.h
+    app/en_voicefx.c
+    app/en_voicefx.h
     app/en_core.h
     app/log.c
     app/log.h

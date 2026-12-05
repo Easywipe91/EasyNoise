@@ -81,6 +81,7 @@ struct en_core {
 	float *dry_frame;
 	float mix;        /* 1 = filtered, 0 = dry; crossfaded once per frame */
 	struct en_eq eq;
+	struct en_vfx vfx;
 	struct en_dyn dyn;
 	float mute_gain;  /* 1 = audible, 0 = muted; ramps per sample */
 	struct en_core_params applied;
@@ -145,6 +146,7 @@ void en_core_default_params(struct en_core_params *params)
 	params->eq.presence_db = 2.0;
 	params->eq.treble_db = 1.0;
 	en_dyn_default_settings(&params->dyn);
+	en_vfx_default_settings(&params->vfx);
 	params->muted = false;
 }
 
@@ -157,6 +159,7 @@ static void en_core_reset_locked(en_core_t *core)
 	core->mix = core->params.enabled ? 1.0f : 0.0f;
 	en_eq_reset(&core->eq);
 	en_dyn_reset(&core->dyn);
+	en_vfx_reset(&core->vfx);
 	core->mute_gain = core->params.muted ? 0.0f : 1.0f;
 	core->ring_rd = 0;
 	core->ring_count = 0;
@@ -195,6 +198,7 @@ en_core_t *en_core_create(void)
 		core->ring_cap = core->hop * 16;
 	core->ring = calloc(core->ring_cap, sizeof(float));
 	en_dyn_init(&core->dyn, (double)core->rate);
+	en_vfx_init(&core->vfx, (double)core->rate); /* without it the voice stays as it is */
 	if (!core->in_frame || !core->out_frame || !core->dry_frame || !core->ring || (core->delay && !core->dry_delay))
 		goto fail;
 
@@ -231,6 +235,7 @@ void en_core_free(en_core_t *core)
 	free(core->dry_delay);
 	free(core->ring);
 	free(core->rec_buf);
+	en_vfx_free(&core->vfx);
 	free(core);
 }
 
@@ -311,6 +316,7 @@ static void en_core_apply_params(en_core_t *core)
 		en_df_set_post_filter(core->df, en_clampf(beta, 0.0f, 1.0f));
 
 	en_eq_configure(&core->eq, &p.eq, (double)core->rate);
+	en_vfx_configure(&core->vfx, &p.vfx);
 	en_dyn_configure(&core->dyn, &p.dyn);
 
 	p.atten_db = atten;
@@ -384,6 +390,7 @@ static void en_core_process_hop(en_core_t *core)
 	if (core->eq.active)
 		en_eq_process(&core->eq, 0, core->out_frame, hop);
 
+	en_vfx_process(&core->vfx, core->out_frame, hop);
 	en_dyn_process(&core->dyn, core->out_frame, hop);
 
 	/* Mute: a short fade (10 ms) instead of a click. */
