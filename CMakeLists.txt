@@ -187,6 +187,8 @@ if(WIN32)
       uuid
       winhttp
       bcrypt
+      dwmapi
+      uxtheme
   )
   target_include_directories(easynoise-app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app")
 

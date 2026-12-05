@@ -364,6 +364,10 @@ jobs:
         continue-on-error: true
         run: |
           $ErrorActionPreference = 'Stop'
+          # Windows set to dark apps: EasyNoise follows it.
+          $personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          New-Item -Path $personalize -Force | Out-Null
+          Set-ItemProperty -Path $personalize -Name AppsUseLightTheme -Value 0 -Type DWord
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           Add-Type @"
           using System;

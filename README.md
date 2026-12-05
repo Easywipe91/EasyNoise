@@ -121,7 +121,8 @@ weil Windows nur von Microsoft freigegebene Treiber lädt.
 - **Deinstallieren:** Windows-Einstellungen → Apps → EasyNoise (entfernt
   auch das Stream-Deck-Plugin; Einstellungen auf Wunsch).
 
-Das Fenster lässt sich schließen, das Programm läuft im Tray weiter.
+**Dark Mode:** folgt der Windows-Einstellung, umstellbar auf Dunkel oder
+Hell. Das Fenster lässt sich schließen, das Programm läuft im Tray weiter.
 Einstellungen, Presets und Logdateien liegen in `%APPDATA%\EasyNoise`.
 
 **Gut zu wissen:** Die Verzögerung liegt bei etwa 80–100 ms. Mikrofon und
@@ -232,7 +233,8 @@ ship such a driver because Windows only loads drivers approved by Microsoft.
 - **Uninstall:** Windows Settings → Apps → EasyNoise (also removes the Stream
   Deck plugin; settings optional).
 
-Closing the window keeps the app running in the tray. Settings, presets and
+**Dark mode:** follows Windows, can be set to dark or light. Closing the
+window keeps the app running in the tray. Settings, presets and
 logs live in `%APPDATA%\EasyNoise`.
 
 **Good to know:** latency is about 80–100 ms. Microphone and output run on

@@ -37,6 +37,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "audio_win.h"
 #include "deck_install.h"
+#include <dwmapi.h>
+#include <uxtheme.h>
 #include "en_core.h"
 #include "log.h"
 #include "selftest.h"
@@ -127,6 +129,7 @@ enum {
 	ID_VFX_ENABLED,
 	ID_VFX_PITCH,
 	ID_VFX_EFFECT,
+	ID_THEME,
 	ID_UPDATE_BUTTON,
 	ID_VERSION,
 	ID_STATUS,
@@ -232,6 +235,7 @@ struct settings {
 	int vfx_enabled;
 	int vfx_pitch;  /* semitones */
 	int vfx_effect; /* enum en_vfx_effect */
+	int theme;      /* 0 = like Windows, 1 = dark, 2 = light */
 };
 
 static void sound_defaults(struct sound *s)
@@ -267,6 +271,7 @@ static void settings_defaults(struct settings *s)
 	s->vfx_enabled = FALSE;
 	s->vfx_pitch = -4;
 	s->vfx_effect = EN_VFX_NONE;
+	s->theme = 0;
 }
 
 static int clamp_int(int v, int lo, int hi)
@@ -364,6 +369,7 @@ static void settings_load(struct settings *s)
 	s->vfx_enabled = ini_read_value(L"voicefx", L"enabled", s->vfx_enabled, 0, 1, path);
 	s->vfx_pitch = ini_read_value(L"voicefx", L"pitch", s->vfx_pitch, -EN_VFX_PITCH_RANGE, EN_VFX_PITCH_RANGE, path);
 	s->vfx_effect = ini_read_value(L"voicefx", L"effect", s->vfx_effect, 0, EN_VFX_EFFECT_COUNT - 1, path);
+	s->theme = clamp_int((int)GetPrivateProfileIntW(L"app", L"theme", s->theme, path), 0, 2);
 }
 
 static void settings_save(const struct settings *s)
@@ -384,6 +390,7 @@ static void settings_save(const struct settings *s)
 	ini_write_int(L"voicefx", L"enabled", s->vfx_enabled + 100, path);
 	ini_write_int(L"voicefx", L"pitch", s->vfx_pitch + 100, path);
 	ini_write_int(L"voicefx", L"effect", s->vfx_effect + 100, path);
+	ini_write_int(L"app", L"theme", s->theme, path);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -605,6 +612,7 @@ static struct app {
 	HWND comp_check, comp_slider, comp_value, makeup_slider, makeup_value;
 	HWND limiter_check;
 	HWND vfx_check, vfx_slider, vfx_value, vfx_combo;
+	HWND theme_combo;
 	HWND mute_button, hotkey_mode_combo, hotkey_ctrl, hotkey_label;
 	HWND preset_combo, preset_delete;
 	HWND test_record, test_original, test_filtered, test_stop, test_label;
@@ -745,11 +753,274 @@ static void engine_restart(void)
 /* Controls                                                                  */
 /* ------------------------------------------------------------------------- */
 
+#define MAX_GROUPS 16
+static HWND g_groups[MAX_GROUPS];
+static int g_group_count;
+
 static HWND make_control(const WCHAR *cls, const WCHAR *text, DWORD style, int x, int y, int w, int h, int id)
 {
 	HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), A.hwnd,
 				 (HMENU)(INT_PTR)id, A.instance, NULL);
+	if (c && (style & BS_TYPEMASK) == BS_GROUPBOX && wcscmp(cls, L"BUTTON") == 0 && g_group_count < MAX_GROUPS)
+		g_groups[g_group_count++] = c;
 	return c;
+}
+
+/* A value label shown grey while its setting is off. (Disabled static
+ * controls are drawn embossed, which looks wrong on a dark background.) */
+static void set_dim(HWND label, BOOL dim)
+{
+	if (dim)
+		SetPropW(label, L"EasyNoise.dim", (HANDLE)1);
+	else
+		RemovePropW(label, L"EasyNoise.dim");
+	InvalidateRect(label, NULL, TRUE);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Dark mode                                                                 */
+/* ------------------------------------------------------------------------- */
+
+#define C_BG RGB(32, 33, 36)
+#define C_CTL RGB(45, 47, 52)
+#define C_CTL_HOT RGB(56, 59, 65)
+#define C_CTL_DOWN RGB(68, 72, 80)
+#define C_BORDER RGB(78, 81, 89)
+#define C_FRAME RGB(60, 62, 68)
+#define C_TEXT RGB(232, 232, 235)
+#define C_DIM RGB(140, 143, 150)
+#define C_ACCENT RGB(47, 125, 225)
+#define C_MUTED RGB(200, 55, 55)
+
+static struct {
+	BOOL dark;
+	HBRUSH bg, ctl;
+} T;
+
+static BOOL windows_prefers_dark(void)
+{
+	DWORD light = 1, size = sizeof(light);
+	if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+			 L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size) != ERROR_SUCCESS)
+		return FALSE;
+	return light == 0;
+}
+
+/* Dark context menus (tray). Uses uxtheme's unnamed SetPreferredAppMode
+ * (Windows 10 1903 and later); quietly does nothing elsewhere. */
+static void dark_menus(BOOL dark)
+{
+	typedef int(WINAPI * set_mode_fn)(int);
+	typedef void(WINAPI * flush_fn)(void);
+	HMODULE ux = GetModuleHandleW(L"uxtheme.dll");
+	if (!ux)
+		ux = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (!ux)
+		return;
+	OSVERSIONINFOEXW vi;
+	memset(&vi, 0, sizeof(vi));
+	vi.dwOSVersionInfoSize = sizeof(vi);
+	typedef LONG(WINAPI * rtl_fn)(OSVERSIONINFOEXW *);
+	rtl_fn rtl = (rtl_fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+	if (!rtl || rtl(&vi) != 0 || vi.dwBuildNumber < 18362)
+		return;
+	set_mode_fn set_mode = (set_mode_fn)(void *)GetProcAddress(ux, MAKEINTRESOURCEA(135));
+	flush_fn flush = (flush_fn)(void *)GetProcAddress(ux, MAKEINTRESOURCEA(136));
+	if (set_mode)
+		set_mode(dark ? 2 /* ForceDark */ : 3 /* ForceLight */);
+	if (flush)
+		flush();
+}
+
+static void theme_apply(void)
+{
+	T.dark = A.cfg.theme == 1 || (A.cfg.theme == 0 && windows_prefers_dark());
+	if (T.bg)
+		DeleteObject(T.bg);
+	if (T.ctl)
+		DeleteObject(T.ctl);
+	T.bg = CreateSolidBrush(T.dark ? C_BG : GetSysColor(COLOR_BTNFACE));
+	T.ctl = CreateSolidBrush(T.dark ? C_CTL : GetSysColor(COLOR_WINDOW));
+
+	/* Title bar: attribute 20 since Windows 10 20H1, 19 before. */
+	BOOL on = T.dark;
+	if (FAILED(DwmSetWindowAttribute(A.hwnd, 20, &on, sizeof(on))))
+		DwmSetWindowAttribute(A.hwnd, 19, &on, sizeof(on));
+	dark_menus(T.dark);
+
+	for (HWND c = GetWindow(A.hwnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+		WCHAR cls[32];
+		GetClassNameW(c, cls, 32);
+		if (_wcsicmp(cls, L"ComboBox") == 0) {
+			SetWindowTheme(c, T.dark ? L"DarkMode_CFD" : NULL, NULL);
+		} else if (_wcsicmp(cls, PROGRESS_CLASSW) == 0) {
+			if (T.dark) {
+				SetWindowTheme(c, L"", L"");
+				SendMessageW(c, PBM_SETBKCOLOR, 0, (LPARAM)C_CTL);
+				SendMessageW(c, PBM_SETBARCOLOR, 0, (LPARAM)RGB(70, 190, 110));
+			} else {
+				SendMessageW(c, PBM_SETBKCOLOR, 0, (LPARAM)CLR_DEFAULT);
+				SendMessageW(c, PBM_SETBARCOLOR, 0, (LPARAM)CLR_DEFAULT);
+				SetWindowTheme(c, NULL, NULL);
+			}
+		}
+	}
+	/* Group boxes are painted by the window itself in dark mode. */
+	for (int i = 0; i < g_group_count; i++)
+		ShowWindow(g_groups[i], T.dark ? SW_HIDE : SW_SHOW);
+	RedrawWindow(A.hwnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
+}
+
+static LRESULT theme_ctlcolor(UINT message, HDC dc, HWND ctl)
+{
+	const BOOL dim = GetPropW(ctl, L"EasyNoise.dim") != NULL;
+	if (message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX) {
+		if (!T.dark)
+			return 0;
+		SetTextColor(dc, C_TEXT);
+		SetBkColor(dc, C_CTL);
+		return (LRESULT)T.ctl;
+	}
+	SetTextColor(dc, T.dark ? (dim ? C_DIM : C_TEXT) : GetSysColor(dim ? COLOR_GRAYTEXT : COLOR_BTNTEXT));
+	SetBkColor(dc, T.dark ? C_BG : GetSysColor(COLOR_BTNFACE));
+	return (LRESULT)T.bg;
+}
+
+/* Frames and titles of the group boxes (dark mode). */
+static void theme_paint(HDC dc)
+{
+	if (!T.dark)
+		return;
+	HFONT old_font = (HFONT)SelectObject(dc, A.font ? A.font : GetStockObject(DEFAULT_GUI_FONT));
+	HPEN pen = CreatePen(PS_SOLID, 1, C_FRAME);
+	HPEN old_pen = (HPEN)SelectObject(dc, pen);
+	HBRUSH old_brush = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
+	SetBkMode(dc, OPAQUE);
+	SetBkColor(dc, C_BG);
+	SetTextColor(dc, RGB(150, 185, 235));
+	for (int i = 0; i < g_group_count; i++) {
+		RECT r;
+		GetWindowRect(g_groups[i], &r);
+		MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2);
+		WCHAR title[96];
+		GetWindowTextW(g_groups[i], title, 96);
+		SIZE ts;
+		GetTextExtentPoint32W(dc, title, (int)wcslen(title), &ts);
+		const int top = r.top + ts.cy / 2;
+		RoundRect(dc, r.left, top, r.right, r.bottom, S(8), S(8));
+		RECT tr = {r.left + S(8), r.top, r.left + S(8) + ts.cx + S(8), r.top + ts.cy};
+		ExtTextOutW(dc, tr.left + S(4), tr.top, ETO_OPAQUE, &tr, title, (UINT)wcslen(title), NULL);
+	}
+	SelectObject(dc, old_brush);
+	SelectObject(dc, old_pen);
+	SelectObject(dc, old_font);
+	DeleteObject(pen);
+}
+
+static void fill_round(HDC dc, const RECT *r, COLORREF fill, COLORREF border, int radius)
+{
+	HBRUSH b = CreateSolidBrush(fill);
+	HPEN p = CreatePen(PS_SOLID, 1, border);
+	HBRUSH ob = (HBRUSH)SelectObject(dc, b);
+	HPEN op = (HPEN)SelectObject(dc, p);
+	RoundRect(dc, r->left, r->top, r->right, r->bottom, radius, radius);
+	SelectObject(dc, ob);
+	SelectObject(dc, op);
+	DeleteObject(b);
+	DeleteObject(p);
+}
+
+/* Buttons, check boxes and sliders drawn in dark colors. */
+static LRESULT theme_custom_draw(NMHDR *hdr)
+{
+	if (!T.dark)
+		return CDRF_DODEFAULT;
+	NMCUSTOMDRAW *cd = (NMCUSTOMDRAW *)hdr;
+	WCHAR cls[32];
+	GetClassNameW(hdr->hwndFrom, cls, 32);
+
+	if (_wcsicmp(cls, TRACKBAR_CLASSW) == 0) {
+		if (cd->dwDrawStage == CDDS_PREPAINT)
+			return CDRF_NOTIFYITEMDRAW;
+		if (cd->dwDrawStage != CDDS_ITEMPREPAINT)
+			return CDRF_DODEFAULT;
+		const BOOL enabled = IsWindowEnabled(hdr->hwndFrom);
+		if (cd->dwItemSpec == TBCD_CHANNEL) {
+			RECT r = cd->rc;
+			const int mid = (r.top + r.bottom) / 2;
+			r.top = mid - S(2);
+			r.bottom = mid + S(2);
+			fill_round(cd->hdc, &r, C_FRAME, C_FRAME, S(4));
+			return CDRF_SKIPDEFAULT;
+		}
+		if (cd->dwItemSpec == TBCD_THUMB) {
+			RECT r = cd->rc;
+			const COLORREF c = enabled ? ((cd->uItemState & CDIS_SELECTED) ? RGB(90, 160, 245) : C_ACCENT) : C_BORDER;
+			fill_round(cd->hdc, &r, c, c, S(6));
+			return CDRF_SKIPDEFAULT;
+		}
+		return CDRF_SKIPDEFAULT; /* tics */
+	}
+
+	if (_wcsicmp(cls, L"Button") != 0 || cd->dwDrawStage != CDDS_PREPAINT)
+		return CDRF_DODEFAULT;
+
+	const LONG style = GetWindowLongW(hdr->hwndFrom, GWL_STYLE);
+	const LONG type = style & BS_TYPEMASK;
+	if (type == BS_GROUPBOX)
+		return CDRF_DODEFAULT;
+	const BOOL disabled = (cd->uItemState & CDIS_DISABLED) != 0;
+	const BOOL hot = (cd->uItemState & CDIS_HOT) != 0;
+	const BOOL pressed = (cd->uItemState & CDIS_SELECTED) != 0;
+	const BOOL checked = SendMessageW(hdr->hwndFrom, BM_GETCHECK, 0, 0) == BST_CHECKED;
+	WCHAR text[160];
+	GetWindowTextW(hdr->hwndFrom, text, 160);
+	HDC dc = cd->hdc;
+	RECT r = cd->rc;
+	FillRect(dc, &r, T.bg);
+	SetBkMode(dc, TRANSPARENT);
+	SetTextColor(dc, disabled ? C_DIM : C_TEXT);
+	HFONT old_font = (HFONT)SelectObject(dc, A.font ? A.font : GetStockObject(DEFAULT_GUI_FONT));
+
+	if (type == BS_PUSHBUTTON || type == BS_DEFPUSHBUTTON || (style & BS_PUSHLIKE)) {
+		COLORREF fill = pressed ? C_CTL_DOWN : (hot ? C_CTL_HOT : C_CTL);
+		COLORREF border = C_BORDER;
+		if ((style & BS_PUSHLIKE) && checked) { /* the mute button */
+			fill = pressed ? RGB(160, 40, 40) : C_MUTED;
+			border = fill;
+		}
+		if (disabled)
+			fill = C_BG;
+		fill_round(dc, &r, fill, border, S(6));
+		DrawTextW(dc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+	} else {
+		const int box = S(14);
+		RECT b = {r.left + S(1), (r.top + r.bottom - box) / 2, r.left + S(1) + box, (r.top + r.bottom - box) / 2 + box};
+		const COLORREF fill = checked ? (disabled ? C_BORDER : C_ACCENT) : C_CTL;
+		const COLORREF border = checked ? fill : (hot ? RGB(120, 124, 133) : C_BORDER);
+		fill_round(dc, &b, fill, border, S(4));
+		if (checked) {
+			HPEN pen = CreatePen(PS_SOLID, S(2), RGB(255, 255, 255));
+			HPEN op = (HPEN)SelectObject(dc, pen);
+			POINT pts[3] = {{b.left + box * 3 / 14, b.top + box * 7 / 14},
+					{b.left + box * 6 / 14, b.top + box * 10 / 14},
+					{b.left + box * 11 / 14, b.top + box * 4 / 14}};
+			Polyline(dc, pts, 3);
+			SelectObject(dc, op);
+			DeleteObject(pen);
+		}
+		RECT tr = r;
+		tr.left = b.right + S(6);
+		DrawTextW(dc, text, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+	}
+	if ((cd->uItemState & CDIS_FOCUS) && !(SendMessageW(hdr->hwndFrom, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+		RECT f = r;
+		InflateRect(&f, -S(2), -S(2));
+		SetTextColor(dc, C_TEXT);
+		DrawFocusRect(dc, &f);
+	}
+	SelectObject(dc, old_font);
+	return CDRF_SKIPDEFAULT;
 }
 
 static HWND make_label(const WCHAR *text, int x, int y, int w, int h)
@@ -803,7 +1074,7 @@ static void enable_eq_controls(void)
 	EnableWindow(A.low_cut_check, on);
 	for (int i = 0; i < 4; i++) {
 		EnableWindow(A.eq_slider[i], on);
-		EnableWindow(A.eq_value[i], on);
+		set_dim(A.eq_value[i], !(on));
 	}
 }
 
@@ -911,7 +1182,7 @@ static void show_vfx_state(void)
 		swprintf_s(text, 32, TR("%+d HT", "%+d st"), A.cfg.vfx_pitch);
 	SetWindowTextW(A.vfx_value, text);
 	EnableWindow(A.vfx_slider, A.cfg.vfx_enabled);
-	EnableWindow(A.vfx_value, A.cfg.vfx_enabled);
+	set_dim(A.vfx_value, !(A.cfg.vfx_enabled));
 	EnableWindow(A.vfx_combo, A.cfg.vfx_enabled);
 }
 
@@ -973,11 +1244,11 @@ static void select_voice(int i)
 static void enable_dyn_controls(void)
 {
 	EnableWindow(A.gate_slider, A.cfg.snd.gate);
-	EnableWindow(A.gate_value, A.cfg.snd.gate);
+	set_dim(A.gate_value, !(A.cfg.snd.gate));
 	EnableWindow(A.comp_slider, A.cfg.snd.comp);
-	EnableWindow(A.comp_value, A.cfg.snd.comp);
+	set_dim(A.comp_value, !(A.cfg.snd.comp));
 	EnableWindow(A.makeup_slider, A.cfg.snd.comp);
-	EnableWindow(A.makeup_value, A.cfg.snd.comp);
+	set_dim(A.makeup_value, !(A.cfg.snd.comp));
 }
 
 static int A_content_height;
@@ -1135,6 +1406,9 @@ static void create_controls(void)
 				  left + 10, y + 2, width - 20, 18);
 	y += 38;
 
+	make_label(TR("Design:", "Theme:"), left, y + 4, 60, 18);
+	A.theme_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left + 64, y, 200, 120, ID_THEME);
+	y += 32;
 	A.autostart_check = make_control(L"BUTTON", TR("Mit Windows starten (im Hintergrund)", "Start with Windows (in the background)"),
 					 BS_AUTOCHECKBOX | WS_TABSTOP, left, y, width, 20, ID_AUTOSTART);
 	y += 26;
@@ -1162,6 +1436,9 @@ static void create_controls(void)
 	SendMessageW(A.hotkey_mode_combo, CB_ADDSTRING, 0, (LPARAM)TR("Stumm an/aus", "Toggle mute"));
 	SendMessageW(A.hotkey_mode_combo, CB_ADDSTRING, 0, (LPARAM)TR("Push-to-Talk (gedrückt halten)", "Push-to-talk (hold)"));
 	SendMessageW(A.preset_combo, CB_LIMITTEXT, 40, 0);
+	SendMessageW(A.theme_combo, CB_ADDSTRING, 0, (LPARAM)TR("Wie Windows", "Like Windows"));
+	SendMessageW(A.theme_combo, CB_ADDSTRING, 0, (LPARAM)TR("Dunkel", "Dark"));
+	SendMessageW(A.theme_combo, CB_ADDSTRING, 0, (LPARAM)TR("Hell", "Light"));
 	{
 		static const WCHAR *de[EN_VFX_EFFECT_COUNT] = {L"Keiner (nur Tonhöhe)", L"Roboter", L"Funk / Radio", L"Halle",
 							      L"Echo", L"Vocoder (Tonhöhe = Ton)", L"Chor", L"Geist"};
@@ -1217,6 +1494,7 @@ static void load_controls(void)
 	SendMessageW(A.autostart_check, BM_SETCHECK, A.cfg.autostart ? BST_CHECKED : BST_UNCHECKED, 0);
 	SendMessageW(A.auto_update_check, BM_SETCHECK, A.cfg.auto_update ? BST_CHECKED : BST_UNCHECKED, 0);
 	SendMessageW(A.deck_check, BM_SETCHECK, A.cfg.deck_auto ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.theme_combo, CB_SETCURSEL, (WPARAM)A.cfg.theme, 0);
 	enable_eq_controls();
 	enable_dyn_controls();
 	fill_preset_combo();
@@ -2039,6 +2317,13 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 			sound_changed();
 		}
 		break;
+	case ID_THEME:
+		if (code == CBN_SELCHANGE) {
+			A.cfg.theme = clamp_int((int)SendMessageW(A.theme_combo, CB_GETCURSEL, 0, 0), 0, 2);
+			theme_apply();
+			schedule_save();
+		}
+		break;
 	case ID_VFX_EFFECT:
 		if (code == CBN_SELCHANGE) {
 			int sel = (int)SendMessageW(A.vfx_combo, CB_GETCURSEL, 0, 0);
@@ -2512,6 +2797,36 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 		return 0;
 	case WM_COMMAND:
 		return on_command(wparam, lparam);
+	case WM_CTLCOLORSTATIC:
+	case WM_CTLCOLORBTN:
+	case WM_CTLCOLOREDIT:
+	case WM_CTLCOLORLISTBOX: {
+		LRESULT r = theme_ctlcolor(message, (HDC)wparam, (HWND)lparam);
+		if (r)
+			return r;
+		break;
+	}
+	case WM_ERASEBKGND: {
+		RECT rc;
+		GetClientRect(hwnd, &rc);
+		FillRect((HDC)wparam, &rc, T.bg ? T.bg : GetSysColorBrush(COLOR_BTNFACE));
+		return 1;
+	}
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC dc = BeginPaint(hwnd, &ps);
+		theme_paint(dc);
+		EndPaint(hwnd, &ps);
+		return 0;
+	}
+	case WM_NOTIFY:
+		if (((NMHDR *)lparam)->code == NM_CUSTOMDRAW)
+			return theme_custom_draw((NMHDR *)lparam);
+		break;
+	case WM_SETTINGCHANGE:
+		if (A.cfg.theme == 0 && lparam && wcscmp((const WCHAR *)lparam, L"ImmersiveColorSet") == 0)
+			theme_apply();
+		break;
 	case WM_HSCROLL:
 		on_hscroll(lparam);
 		return 0;
@@ -2785,7 +3100,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 	wc.lpfnWndProc = window_proc;
 	wc.hInstance = instance;
 	wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-	wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+	wc.hbrBackground = NULL; /* WM_ERASEBKGND, light or dark */
 	wc.lpszClassName = WINDOW_CLASS;
 	wc.hIcon = A.icon_big;
 	wc.hIconSm = A.icon_small;
@@ -2821,6 +3136,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 	}
 	refresh_devices();
 	load_controls();
+	theme_apply();
 	hotkey_apply();
 	register_path();
 	/* Autostart check/migration and the Stream Deck plugin, in the
