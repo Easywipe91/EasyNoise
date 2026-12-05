@@ -65,6 +65,90 @@
       ]
     },
     {
+      "UUID": "com.easywipe91.easynoise.voice.monster",
+      "Name": "Stimme: Monster / Voice: Monster",
+      "Tooltip": "Schaltet auf diese Stimme, nochmal drücken = aus - switches to this voice, press again = off",
+      "Icon": "images/action_voicefx",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/voice_monster_off", "Name": "Aus / off" },
+        { "Image": "images/voice_monster_on", "Name": "An / on" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.voice.deep",
+      "Name": "Stimme: Tief / Voice: Deep",
+      "Tooltip": "Schaltet auf diese Stimme, nochmal drücken = aus - switches to this voice, press again = off",
+      "Icon": "images/action_voicefx",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/voice_deep_off", "Name": "Aus / off" },
+        { "Image": "images/voice_deep_on", "Name": "An / on" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.voice.high",
+      "Name": "Stimme: Hoch / Voice: High",
+      "Tooltip": "Schaltet auf diese Stimme, nochmal drücken = aus - switches to this voice, press again = off",
+      "Icon": "images/action_voicefx",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/voice_high_off", "Name": "Aus / off" },
+        { "Image": "images/voice_high_on", "Name": "An / on" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.voice.robot",
+      "Name": "Stimme: Roboter / Voice: Robot",
+      "Tooltip": "Schaltet auf diese Stimme, nochmal drücken = aus - switches to this voice, press again = off",
+      "Icon": "images/action_voicefx",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/voice_robot_off", "Name": "Aus / off" },
+        { "Image": "images/voice_robot_on", "Name": "An / on" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.voice.radio",
+      "Name": "Stimme: Funk / Voice: Radio",
+      "Tooltip": "Schaltet auf diese Stimme, nochmal drücken = aus - switches to this voice, press again = off",
+      "Icon": "images/action_voicefx",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/voice_radio_off", "Name": "Aus / off" },
+        { "Image": "images/voice_radio_on", "Name": "An / on" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.voice.hall",
+      "Name": "Stimme: Halle / Voice: Hall",
+      "Tooltip": "Schaltet auf diese Stimme, nochmal drücken = aus - switches to this voice, press again = off",
+      "Icon": "images/action_voicefx",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/voice_hall_off", "Name": "Aus / off" },
+        { "Image": "images/voice_hall_on", "Name": "An / on" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.voice.echo",
+      "Name": "Stimme: Echo / Voice: Echo",
+      "Tooltip": "Schaltet auf diese Stimme, nochmal drücken = aus - switches to this voice, press again = off",
+      "Icon": "images/action_voicefx",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/voice_echo_off", "Name": "Aus / off" },
+        { "Image": "images/voice_echo_on", "Name": "An / on" }
+      ]
+    },
+    {
       "UUID": "com.easywipe91.easynoise.preset",
       "Name": "Nächstes Preset / Next preset",
       "Tooltip": "Wechselt zum nächsten Preset - switches to the next preset",

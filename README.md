@@ -91,8 +91,9 @@ weil Windows nur von Microsoft freigegebene Treiber lädt.
   *Kompressor* (gleicht laut und leise aus, mit „Lauter machen“) und
   *Limiter* (verhindert Übersteuern, standardmäßig an).
 - **Stimmverzerrer:** Tonhöhe ±12 Halbtöne (Monster bis Micky Maus) plus
-  Effekte Roboter, Funk/Radio, Halle und Echo – kombinierbar, per Tray-Menü
-  oder Stream-Deck-Taste schaltbar.
+  Effekte Roboter, Funk/Radio, Halle und Echo – kombinierbar. Fertige
+  Stimmen (Monster, Tief, Hoch, Roboter, Funk, Halle, Echo) gibt es im
+  Tray-Menü und als eigene Stream-Deck-Tasten.
 - **Stummschalten** per Knopf, Tray-Menü, globalem **Hotkey** (funktioniert
   auch im Spiel) oder **Push-to-Talk** (Taste gedrückt halten). Stumm wird
   im Tray-Symbol rot angezeigt.
@@ -104,7 +105,8 @@ weil Windows nur von Microsoft freigegebene Treiber lädt.
   Kompressor, Stimmverzerrer, Preset wechseln, Beenden.
 - **Stream-Deck-Plugin** (wählbar im Installer, wenn die Stream-Deck-Software
   installiert ist): Tasten für *Stummschalten*, *Push-to-Talk*,
-  *Rauschfilter*, *Stimmverzerrer* und *Nächstes Preset*, mit eigenen Symbolen, die den
+  *Rauschfilter*, *Stimmverzerrer*, je eine Taste pro
+  *Stimme* und *Nächstes Preset*, mit eigenen Symbolen, die den
   aktuellen Zustand zeigen. Läuft EasyNoise nicht, startet die Taste es.
   Das Plugin steckt in der EXE: EasyNoise installiert es selbst und hält es
   nach Updates aktuell (abschaltbar).
@@ -202,8 +204,9 @@ ship such a driver because Windows only loads drivers approved by Microsoft.
   loud and quiet speech, with make-up gain) and *limiter* (prevents clipping,
   on by default).
 - **Voice changer:** pitch ±12 semitones (monster to chipmunk) plus robot,
-  radio, hall and echo effects – combinable, switchable from the tray menu or
-  a Stream Deck key.
+  radio, hall and echo effects – combinable. Ready-made voices (monster, deep,
+  high, robot, radio, hall, echo) are in the tray menu and on their own Stream
+  Deck keys.
 - **Mute** via button, tray menu, global **hotkey** (works in games too) or
   **push-to-talk** (hold a key). Muted shows as a red tray icon.
 - **Presets:** Standard, Natural, Warm, Clear, Podcast – plus your own (type a
@@ -214,7 +217,7 @@ ship such a driver because Windows only loads drivers approved by Microsoft.
   compressor, voice changer, switch preset, exit.
 - **Stream Deck plugin** (optional in the installer when the Stream Deck
   software is installed): keys for *Mute*, *Push-to-Talk*, *Noise filter*,
-  *Voice changer* and *Next preset*, with icons that show the current state. If EasyNoise is not
+  *Voice changer*, one key per *voice* and *Next preset*, with icons that show the current state. If EasyNoise is not
   running, pressing a key starts it. The plugin is built into the exe:
   EasyNoise installs it itself and keeps it up to date after updates (can be
   turned off).

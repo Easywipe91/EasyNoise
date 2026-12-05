@@ -138,6 +138,7 @@ enum {
 	ID_TRAY_EQ,
 	ID_TRAY_COMP,
 	ID_TRAY_VFX,
+	ID_TRAY_VOICE = 400, /* + voice index; ID_TRAY_VOICE - 1 = off */
 	ID_TRAY_PRESET = 300, /* + preset index */
 };
 
@@ -148,6 +149,27 @@ enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_
 #define STATE_PTT_MODE 8
 #define STATE_TALKING 16 /* push-to-talk held */
 #define STATE_VOICEFX 32 /* voice changer on */
+/* REMOTE_VOICE_FIRST + i: switch to voice i (again: voice changer off).
+ * The answer carries the active voice + 1 in bits 8..15 (0: none). */
+#define REMOTE_VOICE_FIRST 16
+#define STATE_VOICE_SHIFT 8
+
+/* Ready-made voices (Stream Deck keys, tray menu). Part of the plugin
+ * protocol: only append. */
+static const struct voice {
+	const WCHAR *de, *en;
+	int pitch;
+	int effect;
+} g_voices[] = {
+	{L"Monster", L"Monster", -8, EN_VFX_NONE},
+	{L"Tief", L"Deep", -4, EN_VFX_NONE},
+	{L"Hoch", L"High", 7, EN_VFX_NONE},
+	{L"Roboter", L"Robot", 0, EN_VFX_ROBOT},
+	{L"Funk", L"Radio", 0, EN_VFX_RADIO},
+	{L"Halle", L"Hall", 0, EN_VFX_HALL},
+	{L"Echo", L"Echo", 0, EN_VFX_ECHO},
+};
+#define VOICE_COUNT ((int)(sizeof(g_voices) / sizeof(g_voices[0])))
 
 #define ATTEN_MIN 6
 #define ATTEN_MAX 100
@@ -885,6 +907,48 @@ static void show_vfx_state(void)
 	EnableWindow(A.vfx_combo, A.cfg.vfx_enabled);
 }
 
+static void show_vfx_controls(void)
+{
+	SendMessageW(A.vfx_check, BM_SETCHECK, A.cfg.vfx_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.vfx_slider, TBM_SETPOS, TRUE, A.cfg.vfx_pitch);
+	SendMessageW(A.vfx_combo, CB_SETCURSEL, (WPARAM)A.cfg.vfx_effect, 0);
+	show_vfx_state();
+}
+
+/* Index of the ready-made voice that is on right now, -1 if none. */
+static int active_voice(void)
+{
+	if (!A.cfg.vfx_enabled)
+		return -1;
+	for (int i = 0; i < VOICE_COUNT; i++)
+		if (g_voices[i].pitch == A.cfg.vfx_pitch && g_voices[i].effect == A.cfg.vfx_effect)
+			return i;
+	return -1;
+}
+
+static void sound_changed(void);
+
+/* Switches to a voice; the active one again (or -1) switches it off. */
+static void select_voice(int i)
+{
+	if (i < 0 || i >= VOICE_COUNT || active_voice() == i) {
+		A.cfg.vfx_enabled = FALSE;
+	} else {
+		A.cfg.vfx_enabled = TRUE;
+		A.cfg.vfx_pitch = g_voices[i].pitch;
+		A.cfg.vfx_effect = g_voices[i].effect;
+	}
+	show_vfx_controls();
+	sound_changed();
+	WCHAR text[120];
+	int a = active_voice();
+	if (a >= 0)
+		swprintf_s(text, 120, TR("Stimme: %ls", "Voice: %ls"), g_german ? g_voices[a].de : g_voices[a].en);
+	else
+		wcscpy_s(text, 120, A.cfg.vfx_enabled ? TR("Stimmverzerrer an", "Voice changer on") : TR("Stimmverzerrer aus", "Voice changer off"));
+	set_status(text);
+}
+
 static void enable_dyn_controls(void)
 {
 	EnableWindow(A.gate_slider, A.cfg.snd.gate);
@@ -1122,10 +1186,7 @@ static void load_controls(void)
 	SendMessageW(A.limiter_check, BM_SETCHECK, snd->limiter ? BST_CHECKED : BST_UNCHECKED, 0);
 	show_dyn_text();
 
-	SendMessageW(A.vfx_check, BM_SETCHECK, A.cfg.vfx_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(A.vfx_slider, TBM_SETPOS, TRUE, A.cfg.vfx_pitch);
-	SendMessageW(A.vfx_combo, CB_SETCURSEL, (WPARAM)A.cfg.vfx_effect, 0);
-	show_vfx_state();
+	show_vfx_controls();
 
 	SendMessageW(A.hotkey_mode_combo, CB_SETCURSEL, (WPARAM)A.cfg.hotkey_mode, 0);
 	SendMessageW(A.hotkey_ctrl, HKM_SETHOTKEY, (WPARAM)A.cfg.hotkey, 0);
@@ -1528,6 +1589,8 @@ static LRESULT on_remote(WPARAM command)
 		on_command(MAKEWPARAM(ID_TRAY_VFX, 0), 0);
 		break;
 	default:
+		if (command >= REMOTE_VOICE_FIRST && command < (WPARAM)(REMOTE_VOICE_FIRST + VOICE_COUNT))
+			select_voice((int)(command - REMOTE_VOICE_FIRST));
 		break;
 	}
 	LRESULT state = STATE_ALIVE;
@@ -1541,6 +1604,7 @@ static LRESULT on_remote(WPARAM command)
 		state |= STATE_TALKING;
 	if (A.cfg.vfx_enabled)
 		state |= STATE_VOICEFX;
+	state |= (LRESULT)(active_voice() + 1) << STATE_VOICE_SHIFT;
 	return state;
 }
 
@@ -1710,13 +1774,20 @@ static void tray_menu(void)
 {
 	HMENU menu = CreatePopupMenu();
 	HMENU presets = CreatePopupMenu();
-	if (!menu || !presets) {
+	HMENU voices = CreatePopupMenu();
+	if (!menu || !presets || !voices) {
 		if (menu)
 			DestroyMenu(menu);
 		if (presets)
 			DestroyMenu(presets);
+		if (voices)
+			DestroyMenu(voices);
 		return;
 	}
+	const int av = active_voice();
+	AppendMenuW(voices, MF_STRING | (!A.cfg.vfx_enabled ? MF_CHECKED : 0), ID_TRAY_VOICE - 1, TR("Normal (aus)", "Normal (off)"));
+	for (int i = 0; i < VOICE_COUNT; i++)
+		AppendMenuW(voices, MF_STRING | (av == i ? MF_CHECKED : 0), ID_TRAY_VOICE + i, g_german ? g_voices[i].de : g_voices[i].en);
 	g_tray_preset_count = preset_names(g_tray_presets, MAX_PRESETS);
 	for (int i = 0; i < g_tray_preset_count; i++)
 		AppendMenuW(presets, MF_STRING | (_wcsicmp(g_tray_presets[i], A.cfg.preset) == 0 ? MF_CHECKED : 0),
@@ -1729,7 +1800,7 @@ static void tray_menu(void)
 		    TR("Rauschunterdrückung", "Noise suppression"));
 	AppendMenuW(menu, MF_STRING | (A.cfg.snd.eq_enabled ? MF_CHECKED : 0), ID_TRAY_EQ, TR("Equalizer", "Equalizer"));
 	AppendMenuW(menu, MF_STRING | (A.cfg.snd.comp ? MF_CHECKED : 0), ID_TRAY_COMP, TR("Kompressor", "Compressor"));
-	AppendMenuW(menu, MF_STRING | (A.cfg.vfx_enabled ? MF_CHECKED : 0), ID_TRAY_VFX, TR("Stimmverzerrer", "Voice changer"));
+	AppendMenuW(menu, MF_POPUP, (UINT_PTR)voices, TR("Stimme", "Voice"));
 	AppendMenuW(menu, MF_POPUP, (UINT_PTR)presets, TR("Preset", "Preset"));
 	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
 	AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, TR("Beenden", "Exit"));
@@ -1739,7 +1810,7 @@ static void tray_menu(void)
 	SetForegroundWindow(A.hwnd);
 	TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, A.hwnd, NULL);
 	PostMessageW(A.hwnd, WM_NULL, 0, 0);
-	DestroyMenu(menu); /* also destroys the submenu */
+	DestroyMenu(menu); /* also destroys the submenus */
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2047,6 +2118,8 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 	default:
 		if (id >= ID_TRAY_PRESET && id < ID_TRAY_PRESET + g_tray_preset_count)
 			apply_preset(g_tray_presets[id - ID_TRAY_PRESET]);
+		else if (id >= ID_TRAY_VOICE - 1 && id < ID_TRAY_VOICE + VOICE_COUNT)
+			select_voice(id - ID_TRAY_VOICE);
 		break;
 	}
 	return 0;

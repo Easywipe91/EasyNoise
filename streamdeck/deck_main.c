@@ -44,14 +44,21 @@ enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_
 #define STATE_PTT_MODE 8
 #define STATE_TALKING 16
 #define STATE_VOICEFX 32
+#define REMOTE_VOICE_FIRST 16
+#define STATE_VOICE_SHIFT 8
+
+/* Same order as g_voices in app/main_win.c. */
+static const char *const voice_ids[] = {"monster", "deep", "high", "robot", "radio", "hall", "echo"};
+#define VOICE_COUNT ((int)(sizeof(voice_ids) / sizeof(voice_ids[0])))
 
 #define ACTION_PREFIX "com.easywipe91.easynoise."
-enum kind { KIND_NONE, KIND_MUTE, KIND_PTT, KIND_FILTER, KIND_PRESET, KIND_VOICEFX };
+enum kind { KIND_NONE, KIND_MUTE, KIND_PTT, KIND_FILTER, KIND_PRESET, KIND_VOICEFX, KIND_VOICE };
 
 #define MAX_KEYS 128
 
 static struct key {
 	enum kind kind;
+	int voice; /* KIND_VOICE */
 	char context[160];
 	int shown; /* state last sent, -1 = none */
 } g_keys[MAX_KEYS];
@@ -77,8 +84,23 @@ static void logf_(const char *fmt, ...)
 	fflush(g_log);
 }
 
+/* For KIND_VOICE: which voice. */
+static int voice_of(const char *action)
+{
+	const char *prefix = ACTION_PREFIX "voice.";
+	const size_t n = strlen(prefix);
+	if (strncmp(action, prefix, n) != 0)
+		return -1;
+	for (int i = 0; i < VOICE_COUNT; i++)
+		if (strcmp(action + n, voice_ids[i]) == 0)
+			return i;
+	return -1;
+}
+
 static enum kind kind_of(const char *action)
 {
+	if (voice_of(action) >= 0)
+		return KIND_VOICE;
 	const size_t n = strlen(ACTION_PREFIX);
 	if (strncmp(action, ACTION_PREFIX, n) != 0)
 		return KIND_NONE;
@@ -139,9 +161,11 @@ static BOOL start_easynoise(void)
 	return (INT_PTR)r > 32;
 }
 
-static int wanted_state(enum kind kind, LRESULT st)
+static int wanted_state(enum kind kind, int voice, LRESULT st)
 {
 	switch (kind) {
+	case KIND_VOICE:
+		return (int)((st >> STATE_VOICE_SHIFT) & 0xFF) == voice + 1 ? 1 : 0;
 	case KIND_MUTE:
 		return (st & STATE_MUTED) ? 1 : 0;
 	case KIND_PTT:
@@ -164,7 +188,7 @@ static void refresh_keys(BOOL force)
 	char buf[512];
 	EnterCriticalSection(&g_lock);
 	for (int i = 0; i < g_key_count; i++) {
-		int want = wanted_state(g_keys[i].kind, st);
+		int want = wanted_state(g_keys[i].kind, g_keys[i].voice, st);
 		if (want < 0 || (!force && want == g_keys[i].shown))
 			continue;
 		g_keys[i].shown = want;
@@ -193,6 +217,7 @@ static void on_event(const char *json)
 			g_key_count++;
 		if (i < MAX_KEYS) {
 			g_keys[i].kind = kind;
+			g_keys[i].voice = voice_of(ev.action);
 			strcpy_s(g_keys[i].context, sizeof(g_keys[i].context), ev.context);
 			g_keys[i].shown = ev.state;
 		}
@@ -209,8 +234,10 @@ static void on_event(const char *json)
 		LeaveCriticalSection(&g_lock);
 	} else if (strcmp(ev.event, "keyDown") == 0 && kind != KIND_NONE) {
 		static const WPARAM commands[] = {0, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_TOGGLE_FILTER,
-						  REMOTE_NEXT_PRESET, REMOTE_TOGGLE_VOICEFX};
-		LRESULT st = remote(commands[kind]);
+						  REMOTE_NEXT_PRESET, REMOTE_TOGGLE_VOICEFX, 0};
+		const WPARAM command =
+			kind == KIND_VOICE ? (WPARAM)(REMOTE_VOICE_FIRST + voice_of(ev.action)) : commands[kind];
+		LRESULT st = remote(command);
 		if (!(st & STATE_ALIVE)) {
 			/* Not running: start it; the key shows a warning. */
 			start_easynoise();

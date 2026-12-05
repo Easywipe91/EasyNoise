@@ -292,6 +292,20 @@ jobs:
           Remote 6 | Out-Null
           $m = Receive
           Expect $m '"context":"K5","payload":\{"state":1\}' 'voice changer key does not follow the app'
+          # A voice key: lights up, switches the voice changer on (K5 follows),
+          # pressed again it switches off.
+          Send '{"action":"com.easywipe91.easynoise.voice.robot","event":"willAppear","context":"K6","payload":{"state":0}}'
+          Send '{"action":"com.easywipe91.easynoise.voice.robot","event":"keyDown","context":"K6","payload":{"state":0}}'
+          $m = (Receive) + (Receive)
+          Expect $m '"context":"K6","payload":\{"state":1\}' 'voice key not lit'
+          Expect $m '"context":"K5","payload":\{"state":0\}' 'voice changer key does not show the voice'
+          $s = Remote 0
+          if ((($s -shr 8) -band 255) -ne 4 -or ($s -band 32) -eq 0) { throw "robot voice not active: state $s" }
+          Send '{"action":"com.easywipe91.easynoise.voice.robot","event":"keyDown","context":"K6","payload":{"state":1}}'
+          $m = (Receive) + (Receive)
+          Expect $m '"context":"K6","payload":\{"state":0\}' 'voice key still lit'
+          Expect $m '"context":"K5","payload":\{"state":1\}' 'voice changer still shown as on'
+          if ((Remote 0) -band 32) { throw 'voice changer still on' }
           Send '{"action":"com.easywipe91.easynoise.preset","event":"keyDown","context":"K4","payload":{"state":0}}'
           $m = Receive
           Expect $m '"event":"showOk","context":"K4"' 'preset key not confirmed'

@@ -90,6 +90,20 @@ def label(d, w, text, y=0.80):
     d.text(((w - tw) / 2, w * y - w * 0.09), text, font=font, fill=WHITE)
 
 
+VOICES = [("monster", "Monster"), ("deep", "Tief"), ("high", "Hoch"), ("robot", "Roboter"), ("radio", "Funk"),
+          ("hall", "Halle"), ("echo", "Echo")]
+
+
+def label_fit(d, w, text, y=0.80):
+    size = 0.2
+    font = ImageFont.truetype(FONT, int(w * size))
+    while d.textlength(text, font=font) > w * 0.86 and size > 0.08:
+        size -= 0.01
+        font = ImageFont.truetype(FONT, int(w * size))
+    tw = d.textlength(text, font=font)
+    d.text(((w - tw) / 2, w * y - w * size * 0.55), text, font=font, fill=WHITE)
+
+
 def label_small(d, w, text):
     font = ImageFont.truetype(FONT, int(w * 0.36))
     d.text((w * 0.52, w * 0.28), text, font=font, fill=WHITE)
@@ -125,6 +139,11 @@ def main():
     key("preset", BLUE, lambda d, w: sliders(d, w, 0.5, 0.5, 0.62))
     key("voicefx_on", PURPLE, lambda d, w: (mic(d, w, 0.5, 0.36, 0.45), label(d, w, "FX")))
     key("voicefx_off", GREY, lambda d, w: (mic(d, w, 0.5, 0.36, 0.45, (190, 190, 195, 255)), label(d, w, "FX")))
+
+    for vid, name in VOICES:
+        key("voice_%s_on" % vid, PURPLE, lambda d, w, n=name: (mic(d, w, 0.5, 0.34, 0.42), label_fit(d, w, n)))
+        key("voice_%s_off" % vid, GREY,
+            lambda d, w, n=name: (mic(d, w, 0.5, 0.34, 0.42, (190, 190, 195, 255)), label_fit(d, w, n)))
 
     # Action list icons (white on transparent) and category icon
     glyph("action_mute", (20, 40), lambda d, w: mic(d, w, 0.5, 0.47, 0.95))
