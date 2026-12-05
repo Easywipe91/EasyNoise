@@ -149,6 +149,26 @@
       ]
     },
     {
+      "UUID": "com.easywipe91.easynoise.pitchup",
+      "Name": "Stimme höher / Pitch up",
+      "Tooltip": "Tonhöhe um einen Halbton ändern (Titel zeigt die Tonhöhe) - one semitone (title shows the pitch)",
+      "Icon": "images/action_pitchup",
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/pitch_up", "TitleAlignment": "bottom" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.pitchdown",
+      "Name": "Stimme tiefer / Pitch down",
+      "Tooltip": "Tonhöhe um einen Halbton ändern (Titel zeigt die Tonhöhe) - one semitone (title shows the pitch)",
+      "Icon": "images/action_pitchdown",
+      "SupportedInMultiActions": true,
+      "States": [
+        { "Image": "images/pitch_down", "TitleAlignment": "bottom" }
+      ]
+    },
+    {
       "UUID": "com.easywipe91.easynoise.preset",
       "Name": "Nächstes Preset / Next preset",
       "Tooltip": "Wechselt zum nächsten Preset - switches to the next preset",

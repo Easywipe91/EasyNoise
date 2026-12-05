@@ -306,6 +306,26 @@ jobs:
           Expect $m '"context":"K6","payload":\{"state":0\}' 'voice key still lit'
           Expect $m '"context":"K5","payload":\{"state":1\}' 'voice changer still shown as on'
           if ((Remote 0) -band 32) { throw 'voice changer still on' }
+          # Pitch keys: show the pitch as title, step by a semitone.
+          Send '{"action":"com.easywipe91.easynoise.pitchup","event":"willAppear","context":"K7","payload":{"state":0}}'
+          $m = Receive
+          Expect $m '"event":"setTitle","context":"K7","payload":\{"title":"aus"' 'pitch key title while off'
+          $before = (((Remote 0) -shr 16) -band 255) - 64
+          Send '{"action":"com.easywipe91.easynoise.pitchup","event":"keyDown","context":"K7","payload":{"state":0}}'
+          $m = (Receive) + (Receive)
+          $s = Remote 0
+          $after = (($s -shr 16) -band 255) - 64
+          Write-Host "pitch $before -> $after"
+          if ($after -ne $before + 1 -or ($s -band 32) -eq 0) { throw "pitch up: $before -> $after, state $s" }
+          $title = if ($after -eq 0) { '0' } else { '{0:+0;-0}' -f $after }
+          Expect $m ('"context":"K7","payload":\{"title":"' + [regex]::Escape($title) + '"') 'pitch title not updated'
+          Expect $m '"context":"K5","payload":\{"state":0\}' 'voice changer key does not show on'
+          Send '{"action":"com.easywipe91.easynoise.pitchdown","event":"keyDown","context":"K8","payload":{"state":0}}'
+          $m = Receive
+          if (((((Remote 0) -shr 16) -band 255) - 64) -ne $before) { throw 'pitch down did not step back' }
+          Remote 6 | Out-Null
+          $m = (Receive) + (Receive)
+          Expect $m '"context":"K7","payload":\{"title":"aus"' 'pitch title not back to off'
           Send '{"action":"com.easywipe91.easynoise.preset","event":"keyDown","context":"K4","payload":{"state":0}}'
           $m = Receive
           Expect $m '"event":"showOk","context":"K4"' 'preset key not confirmed'

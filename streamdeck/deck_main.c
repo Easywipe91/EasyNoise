@@ -46,13 +46,16 @@ enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_
 #define STATE_VOICEFX 32
 #define REMOTE_VOICE_FIRST 16
 #define STATE_VOICE_SHIFT 8
+#define REMOTE_PITCH_UP 7
+#define REMOTE_PITCH_DOWN 8
+#define STATE_PITCH_SHIFT 16
 
 /* Same order as g_voices in app/main_win.c. */
 static const char *const voice_ids[] = {"monster", "deep", "high", "robot", "radio", "hall", "echo"};
 #define VOICE_COUNT ((int)(sizeof(voice_ids) / sizeof(voice_ids[0])))
 
 #define ACTION_PREFIX "com.easywipe91.easynoise."
-enum kind { KIND_NONE, KIND_MUTE, KIND_PTT, KIND_FILTER, KIND_PRESET, KIND_VOICEFX, KIND_VOICE };
+enum kind { KIND_NONE, KIND_MUTE, KIND_PTT, KIND_FILTER, KIND_PRESET, KIND_VOICEFX, KIND_VOICE, KIND_PITCH_UP, KIND_PITCH_DOWN };
 
 #define MAX_KEYS 128
 
@@ -61,6 +64,7 @@ static struct key {
 	int voice; /* KIND_VOICE */
 	char context[160];
 	int shown; /* state last sent, -1 = none */
+	char title[16]; /* title last sent (pitch keys) */
 } g_keys[MAX_KEYS];
 static int g_key_count;
 
@@ -115,6 +119,10 @@ static enum kind kind_of(const char *action)
 		return KIND_PRESET;
 	if (strcmp(action, "voicefx") == 0)
 		return KIND_VOICEFX;
+	if (strcmp(action, "pitchup") == 0)
+		return KIND_PITCH_UP;
+	if (strcmp(action, "pitchdown") == 0)
+		return KIND_PITCH_DOWN;
 	return KIND_NONE;
 }
 
@@ -186,8 +194,29 @@ static void refresh_keys(BOOL force)
 	if (!(st & STATE_ALIVE))
 		return; /* keep what is shown */
 	char buf[512];
+
+	/* The pitch keys show the current pitch as their title. */
+	char pitch_title[16];
+	const int pitch = (int)((st >> STATE_PITCH_SHIFT) & 0xFF) - 64;
+	if (!(st & STATE_VOICEFX))
+		strcpy_s(pitch_title, sizeof(pitch_title), "aus");
+	else if (pitch == 0)
+		strcpy_s(pitch_title, sizeof(pitch_title), "0");
+	else
+		sprintf_s(pitch_title, sizeof(pitch_title), "%+d", pitch);
+
 	EnterCriticalSection(&g_lock);
 	for (int i = 0; i < g_key_count; i++) {
+		if (g_keys[i].kind == KIND_PITCH_UP || g_keys[i].kind == KIND_PITCH_DOWN) {
+			if (!force && strcmp(g_keys[i].title, pitch_title) == 0)
+				continue;
+			strcpy_s(g_keys[i].title, sizeof(g_keys[i].title), pitch_title);
+			size_t tn = deck_make_set_title(buf, sizeof(buf), g_keys[i].context, pitch_title);
+			LeaveCriticalSection(&g_lock);
+			send_text(buf, tn);
+			EnterCriticalSection(&g_lock);
+			continue;
+		}
 		int want = wanted_state(g_keys[i].kind, g_keys[i].voice, st);
 		if (want < 0 || (!force && want == g_keys[i].shown))
 			continue;
@@ -218,6 +247,7 @@ static void on_event(const char *json)
 		if (i < MAX_KEYS) {
 			g_keys[i].kind = kind;
 			g_keys[i].voice = voice_of(ev.action);
+			g_keys[i].title[0] = 0;
 			strcpy_s(g_keys[i].context, sizeof(g_keys[i].context), ev.context);
 			g_keys[i].shown = ev.state;
 		}
@@ -234,7 +264,7 @@ static void on_event(const char *json)
 		LeaveCriticalSection(&g_lock);
 	} else if (strcmp(ev.event, "keyDown") == 0 && kind != KIND_NONE) {
 		static const WPARAM commands[] = {0, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_TOGGLE_FILTER,
-						  REMOTE_NEXT_PRESET, REMOTE_TOGGLE_VOICEFX, 0};
+						  REMOTE_NEXT_PRESET, REMOTE_TOGGLE_VOICEFX, 0, REMOTE_PITCH_UP, REMOTE_PITCH_DOWN};
 		const WPARAM command =
 			kind == KIND_VOICE ? (WPARAM)(REMOTE_VOICE_FIRST + voice_of(ev.action)) : commands[kind];
 		LRESULT st = remote(command);

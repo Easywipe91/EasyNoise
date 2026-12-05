@@ -199,3 +199,13 @@ size_t deck_make_context_event(char *buf, size_t size, const char *event, const 
 		return n;
 	return 0;
 }
+
+size_t deck_make_set_title(char *buf, size_t size, const char *context, const char *title)
+{
+	size_t n = 0;
+	if (put_raw(buf, size, &n, "{\"event\":\"setTitle\",\"context\":") && put_string(buf, size, &n, context) &&
+	    put_raw(buf, size, &n, ",\"payload\":{\"title\":") && put_string(buf, size, &n, title) &&
+	    put_raw(buf, size, &n, ",\"target\":0}}"))
+		return n;
+	return 0;
+}

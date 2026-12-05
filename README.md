@@ -106,7 +106,7 @@ weil Windows nur von Microsoft freigegebene Treiber lädt.
 - **Stream-Deck-Plugin** (wählbar im Installer, wenn die Stream-Deck-Software
   installiert ist): Tasten für *Stummschalten*, *Push-to-Talk*,
   *Rauschfilter*, *Stimmverzerrer*, je eine Taste pro
-  *Stimme* und *Nächstes Preset*, mit eigenen Symbolen, die den
+  *Stimme*, *Stimme höher/tiefer* (zeigt die Tonhöhe an) und *Nächstes Preset*, mit eigenen Symbolen, die den
   aktuellen Zustand zeigen. Läuft EasyNoise nicht, startet die Taste es.
   Das Plugin steckt in der EXE: EasyNoise installiert es selbst und hält es
   nach Updates aktuell (abschaltbar).
@@ -217,7 +217,7 @@ ship such a driver because Windows only loads drivers approved by Microsoft.
   compressor, voice changer, switch preset, exit.
 - **Stream Deck plugin** (optional in the installer when the Stream Deck
   software is installed): keys for *Mute*, *Push-to-Talk*, *Noise filter*,
-  *Voice changer*, one key per *voice* and *Next preset*, with icons that show the current state. If EasyNoise is not
+  *Voice changer*, one key per *voice*, *Pitch up/down* (shows the pitch) and *Next preset*, with icons that show the current state. If EasyNoise is not
   running, pressing a key starts it. The plugin is built into the exe:
   EasyNoise installs it itself and keeps it up to date after updates (can be
   turned off).

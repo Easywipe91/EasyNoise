@@ -62,6 +62,9 @@ int main(void)
 	n = deck_make_context_event(buf, sizeof(buf), "showAlert", "c\n");
 	CHECK(n && strcmp(buf, "{\"event\":\"showAlert\",\"context\":\"c\\u000a\"}") == 0, "alert: %s", buf);
 	CHECK(deck_make_set_state(buf, 20, "context", 0) == 0, "too small");
+	n = deck_make_set_title(buf, sizeof(buf), "K7", "+3");
+	CHECK(n && strcmp(buf, "{\"event\":\"setTitle\",\"context\":\"K7\",\"payload\":{\"title\":\"+3\",\"target\":0}}") == 0,
+	      "setTitle: %s", buf);
 	/* Round trip */
 	n = deck_make_set_state(buf, sizeof(buf), "Q\\Z", 0);
 	CHECK(deck_parse_event(buf, &ev) && strcmp(ev.context, "Q\\Z") == 0 && ev.state == 0, "round trip");

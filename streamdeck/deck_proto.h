@@ -37,5 +37,6 @@ bool deck_parse_event(const char *json, struct deck_event *ev);
 /* Messages to Stream Deck. Return the length, or 0 if buf is too small. */
 size_t deck_make_register(char *buf, size_t size, const char *event, const char *uuid);
 size_t deck_make_set_state(char *buf, size_t size, const char *context, int state);
+size_t deck_make_set_title(char *buf, size_t size, const char *context, const char *title);
 /* showAlert / showOk */
 size_t deck_make_context_event(char *buf, size_t size, const char *event, const char *context);

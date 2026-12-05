@@ -153,6 +153,11 @@ enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_
  * The answer carries the active voice + 1 in bits 8..15 (0: none). */
 #define REMOTE_VOICE_FIRST 16
 #define STATE_VOICE_SHIFT 8
+/* pitch up / down by a semitone (switches the voice changer on); the answer
+ * carries the pitch + 64 in bits 16..23. */
+#define REMOTE_PITCH_UP 7
+#define REMOTE_PITCH_DOWN 8
+#define STATE_PITCH_SHIFT 16
 
 /* Ready-made voices (Stream Deck keys, tray menu). Part of the plugin
  * protocol: only append. */
@@ -928,6 +933,19 @@ static int active_voice(void)
 
 static void sound_changed(void);
 
+/* + / - keys: one semitone; also switches the voice changer on. */
+static void pitch_step(int delta)
+{
+	if (!A.cfg.vfx_enabled)
+		A.cfg.vfx_enabled = TRUE;
+	A.cfg.vfx_pitch = clamp_int(A.cfg.vfx_pitch + delta, -EN_VFX_PITCH_RANGE, EN_VFX_PITCH_RANGE);
+	show_vfx_controls();
+	sound_changed();
+	WCHAR text[80];
+	swprintf_s(text, 80, TR("Tonhöhe: %+d Halbtöne", "Pitch: %+d semitones"), A.cfg.vfx_pitch);
+	set_status(text);
+}
+
 /* Switches to a voice; the active one again (or -1) switches it off. */
 static void select_voice(int i)
 {
@@ -1588,6 +1606,10 @@ static LRESULT on_remote(WPARAM command)
 	case REMOTE_TOGGLE_VOICEFX:
 		on_command(MAKEWPARAM(ID_TRAY_VFX, 0), 0);
 		break;
+	case REMOTE_PITCH_UP:
+	case REMOTE_PITCH_DOWN:
+		pitch_step(command == REMOTE_PITCH_UP ? 1 : -1);
+		break;
 	default:
 		if (command >= REMOTE_VOICE_FIRST && command < (WPARAM)(REMOTE_VOICE_FIRST + VOICE_COUNT))
 			select_voice((int)(command - REMOTE_VOICE_FIRST));
@@ -1605,6 +1627,7 @@ static LRESULT on_remote(WPARAM command)
 	if (A.cfg.vfx_enabled)
 		state |= STATE_VOICEFX;
 	state |= (LRESULT)(active_voice() + 1) << STATE_VOICE_SHIFT;
+	state |= (LRESULT)(A.cfg.vfx_pitch + 64) << STATE_PITCH_SHIFT;
 	return state;
 }
 

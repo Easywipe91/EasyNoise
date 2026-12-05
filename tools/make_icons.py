@@ -104,6 +104,15 @@ def label_fit(d, w, text, y=0.80):
     d.text(((w - tw) / 2, w * y - w * size * 0.55), text, font=font, fill=WHITE)
 
 
+def sign(d, w, which, cx=0.66, cy=0.38, size=0.36):
+    """A bold plus or minus sign."""
+    lw = w * size * 0.24
+    half = w * size / 2
+    d.rounded_rectangle([cx * w - half, cy * w - lw / 2, cx * w + half, cy * w + lw / 2], radius=int(lw / 3), fill=WHITE)
+    if which == "+":
+        d.rounded_rectangle([cx * w - lw / 2, cy * w - half, cx * w + lw / 2, cy * w + half], radius=int(lw / 3), fill=WHITE)
+
+
 def label_small(d, w, text):
     font = ImageFont.truetype(FONT, int(w * 0.36))
     d.text((w * 0.52, w * 0.28), text, font=font, fill=WHITE)
@@ -144,6 +153,11 @@ def main():
         key("voice_%s_on" % vid, PURPLE, lambda d, w, n=name: (mic(d, w, 0.5, 0.34, 0.42), label_fit(d, w, n)))
         key("voice_%s_off" % vid, GREY,
             lambda d, w, n=name: (mic(d, w, 0.5, 0.34, 0.42, (190, 190, 195, 255)), label_fit(d, w, n)))
+
+    key("pitch_up", PURPLE, lambda d, w: (mic(d, w, 0.3, 0.38, 0.42), sign(d, w, "+")))
+    key("pitch_down", PURPLE, lambda d, w: (mic(d, w, 0.3, 0.38, 0.42), sign(d, w, "-")))
+    glyph("action_pitchup", (20, 40), lambda d, w: sign(d, w, "+", 0.5, 0.5, 0.9))
+    glyph("action_pitchdown", (20, 40), lambda d, w: sign(d, w, "-", 0.5, 0.5, 0.9))
 
     # Action list icons (white on transparent) and category icon
     glyph("action_mute", (20, 40), lambda d, w: mic(d, w, 0.5, 0.47, 0.95))
