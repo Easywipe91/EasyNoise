@@ -232,13 +232,34 @@ jobs:
           $accept.Wait()
           $ws = $accept.Result.WebSocket
           $none = [System.Threading.CancellationToken]::None
+          $script:pending = $null
+          $script:rbuf = New-Object byte[] 4096
+          function Next-Task {
+            if (-not $script:pending) { $script:pending = $ws.ReceiveAsync([System.ArraySegment[byte]]::new($script:rbuf), $none) }
+            return $script:pending
+          }
           function Receive {
-            $buf = New-Object byte[] 4096
-            $t = $ws.ReceiveAsync([System.ArraySegment[byte]]::new($buf), $none)
+            $t = Next-Task
             if (-not $t.Wait(5000)) { throw 'no message from the plugin' }
-            $m = [System.Text.Encoding]::UTF8.GetString($buf, 0, $t.Result.Count)
+            $m = [System.Text.Encoding]::UTF8.GetString($script:rbuf, 0, $t.Result.Count)
+            $script:pending = $null
             Write-Host "plugin -> $m"
             return $m
+          }
+          # Everything the plugin sends within the next moment.
+          function Collect([int]$ms) {
+            $out = ''
+            $deadline = (Get-Date).AddMilliseconds($ms)
+            while ((Get-Date) -lt $deadline) {
+              $t = Next-Task
+              if ($t.Wait(100)) {
+                $m = [System.Text.Encoding]::UTF8.GetString($script:rbuf, 0, $t.Result.Count)
+                $script:pending = $null
+                Write-Host "plugin -> $m"
+                $out += $m + "`n"
+              }
+            }
+            return $out
           }
           function Send([string]$m) {
             Write-Host "deck   -> $m"
@@ -308,11 +329,11 @@ jobs:
           if ((Remote 0) -band 32) { throw 'voice changer still on' }
           # Pitch keys: show the pitch as title, step by a semitone.
           Send '{"action":"com.easywipe91.easynoise.pitchup","event":"willAppear","context":"K7","payload":{"state":0}}'
-          $m = Receive
+          $m = Collect 1200
           Expect $m '"event":"setTitle","context":"K7","payload":\{"title":"aus"' 'pitch key title while off'
           $before = (((Remote 0) -shr 16) -band 255) - 64
           Send '{"action":"com.easywipe91.easynoise.pitchup","event":"keyDown","context":"K7","payload":{"state":0}}'
-          $m = (Receive) + (Receive)
+          $m = Collect 1200
           $s = Remote 0
           $after = (($s -shr 16) -band 255) - 64
           Write-Host "pitch $before -> $after"
@@ -321,10 +342,10 @@ jobs:
           Expect $m ('"context":"K7","payload":\{"title":"' + [regex]::Escape($title) + '"') 'pitch title not updated'
           Expect $m '"context":"K5","payload":\{"state":0\}' 'voice changer key does not show on'
           Send '{"action":"com.easywipe91.easynoise.pitchdown","event":"keyDown","context":"K8","payload":{"state":0}}'
-          $m = Receive
+          $m = Collect 1200
           if (((((Remote 0) -shr 16) -band 255) - 64) -ne $before) { throw 'pitch down did not step back' }
           Remote 6 | Out-Null
-          $m = (Receive) + (Receive)
+          $m = Collect 1200
           Expect $m '"context":"K7","payload":\{"title":"aus"' 'pitch title not back to off'
           Send '{"action":"com.easywipe91.easynoise.preset","event":"keyDown","context":"K4","payload":{"state":0}}'
           $m = Receive
