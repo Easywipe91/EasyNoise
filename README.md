@@ -10,6 +10,10 @@ AI noise suppression for your microphone – as an OBS plugin and as a Windows
 app for Discord, games & co. Runs locally on the CPU, powered by
 [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet).
 
+![EasyNoise.exe](docs/screenshot-app.png)
+
+![Stream-Deck-Tasten / Stream Deck keys](docs/streamdeck-keys.png)
+
 ---
 
 ## Deutsch
