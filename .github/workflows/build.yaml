@@ -492,7 +492,7 @@ jobs:
       # Every version on main becomes a GitHub release; the in-app updater
       # reads EasyNoise.exe and its checksum from it.
       - name: Publish release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[no release]')
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: ${{ github.event.head_commit.message }}
