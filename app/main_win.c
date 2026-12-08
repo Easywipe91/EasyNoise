@@ -1262,7 +1262,7 @@ static void load_voice_images(void)
 	for (int i = 0; i < (int)ARRAYSIZE(g_voice_img_ids); i++) {
 		for (int a = 0; a < 2; a++) {
 			WCHAR name[96];
-			swprintf_s(name, 96, L"images\\voice_%ls_%ls@2x.png", g_voice_img_ids[i], a ? L"on" : L"off");
+			swprintf_s(name, 96, L"app\\voice_%ls_%ls.png", g_voice_img_ids[i], a ? L"on" : L"off");
 			UI.voice_img[i][a] = png_resource(name, size);
 		}
 	}
@@ -1403,15 +1403,19 @@ static LRESULT theme_custom_draw(NMHDR *hdr)
 		tile_texts(idx, &name, &on, detail, 160);
 		const COLORREF color = idx == 3 ? UI.p.voice : UI.p.accent;
 		fill_round(dc, &r, hot ? UI.p.ctl : UI.p.card, on ? (idx == 3 ? UI.p.voice : UI.p.accent) : UI.p.frame, S(14));
-		RECT nr = {r.left + S(14), r.top + S(10), r.right - S(56), r.top + S(32)};
-		draw_text(dc, UI.bold, UI.p.text, name, nr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-		draw_switch(dc, r.right - S(50), r.top + S(21), on, TRUE, color);
 		if (r.bottom - r.top > S(70)) {
+			RECT nr = {r.left + S(14), r.top + S(10), r.right - S(56), r.top + S(32)};
+			draw_text(dc, UI.bold, UI.p.text, name, nr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			draw_switch(dc, r.right - S(50), r.top + S(21), on, TRUE, color);
 			RECT dr = {r.left + S(14), r.top + S(38), r.right - S(12), r.bottom - S(8)};
 			draw_text(dc, UI.tiny, UI.p.dim, detail, dr, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
 		} else {
-			RECT dr = {r.left + S(14), r.top + S(30), r.right - S(12), r.bottom - S(4)};
-			draw_text(dc, UI.tiny, UI.p.dim, on ? TR("An", "On") : TR("Aus", "Off"), dr, DT_LEFT | DT_SINGLELINE);
+			/* small tile (mini window): name on top, state and switch below */
+			RECT nr = {r.left + S(12), r.top + S(6), r.right - S(8), r.top + S(26)};
+			draw_text(dc, UI.bold, UI.p.text, name, nr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+			RECT dr = {r.left + S(12), r.top + S(28), r.right - S(52), r.bottom - S(4)};
+			draw_text(dc, UI.tiny, UI.p.dim, on ? TR("An", "On") : TR("Aus", "Off"), dr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+			draw_switch(dc, r.right - S(48), r.top + S(37), on, TRUE, color);
 		}
 	} else if (kind == KIND_VOICE) {
 		const BOOL on = active_voice() == idx;

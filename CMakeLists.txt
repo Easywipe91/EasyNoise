@@ -131,6 +131,14 @@ if(WIN32)
     string(APPEND _deck_table "  {${_deck_id}, L\"images\\\\${_img}\"},\n")
   endforeach()
   # One file per build configuration (the plugin exe path differs).
+  # Pictures of the app itself (voice tiles), in the same table under "app\".
+  file(GLOB _app_images RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/app/images" "${CMAKE_CURRENT_SOURCE_DIR}/app/images/*.png")
+  list(SORT _app_images)
+  foreach(_img IN LISTS _app_images)
+    math(EXPR _deck_id "${_deck_id} + 1")
+    string(APPEND _deck_rc "${_deck_id} RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/app/images/${_img}\"\n")
+    string(APPEND _deck_table "  {${_deck_id}, L\"app\\\\${_img}\"},\n")
+  endforeach()
   file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/app/$<CONFIG>/deck_files.rc" CONTENT "${_deck_rc}")
   file(
     WRITE "${CMAKE_CURRENT_BINARY_DIR}/app/deck_files.h"

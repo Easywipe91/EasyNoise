@@ -195,6 +195,8 @@ enum en_deck_result en_deck_install(BOOL force, WCHAR *error, size_t error_chars
 	const size_t count = sizeof(en_deck_files) / sizeof(en_deck_files[0]);
 	for (size_t k = 0; k < count && ok; k++) {
 		const size_t i = (k + 1) % count;
+		if (wcsncmp(en_deck_files[i].name, L"app\\", 4) == 0)
+			continue; /* the app's own pictures */
 		WCHAR path[MAX_PATH];
 		swprintf_s(path, MAX_PATH, L"%ls\\%ls", dir, en_deck_files[i].name);
 		BOOL written = FALSE;

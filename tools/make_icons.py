@@ -267,6 +267,26 @@ def main():
     key("voicefx_on", PURPLE, lambda d, w: (mic(d, w, 0.5, 0.36, 0.45), label(d, w, "FX")))
     key("voicefx_off", GREY, lambda d, w: (mic(d, w, 0.5, 0.36, 0.45, (190, 190, 195, 255)), label(d, w, "FX")))
 
+    # The app's voice tiles: the same pictures without the label.
+    app_dir = os.path.join(ROOT, "app", "images")
+    os.makedirs(app_dir, exist_ok=True)
+    for vid, name in VOICES:
+        for state, colors, ink in (("on", PURPLE, WHITE), ("off", GREY, (190, 190, 195, 255))):
+            img = canvas(144)
+            background(img, colors)
+            d = ImageDraw.Draw(img)
+            w = img.size[0]
+            # centred and a bit larger than on the keys
+            def P2(w, x, y, cx=0.5, cy=0.5, size=0.62):
+                return (cx * w + x * size * w / 2, cy * w + y * size * w / 2)
+            globals()["P_saved"] = globals()["P"]
+            globals()["P"] = P2
+            try:
+                PICTOS[vid](d, w, ink, colors[0] + (255,))
+            finally:
+                globals()["P"] = globals()["P_saved"]
+            finish(img, 144).save(os.path.join(app_dir, "voice_%s_%s.png" % (vid, state)))
+
     for vid, name in VOICES:
         key("voice_%s_on" % vid, PURPLE,
             lambda d, w, n=name, v=vid: (PICTOS[v](d, w, WHITE, PURPLE[0] + (255,)), label_fit(d, w, n)))

@@ -393,9 +393,11 @@ jobs:
             @{ name = 'overview'; args = '--page=1'; cls = 'EasyNoiseWindow' },
             @{ name = 'sound'; args = '--page=2'; cls = 'EasyNoiseWindow' },
             @{ name = 'voice'; args = '--page=3'; cls = 'EasyNoiseWindow' },
-            @{ name = 'mini'; args = '--mini'; cls = 'EasyNoiseMini' }
+            @{ name = 'mini'; args = '--mini'; cls = 'EasyNoiseMini' },
+            @{ name = 'light'; args = '--page=2'; cls = 'EasyNoiseWindow'; light = $true }
           )
           foreach ($shot in $shots) {
+            if ($shot.light) { Set-ItemProperty -Path $personalize -Name AppsUseLightTheme -Value 1 -Type DWord }
             $process = Start-Process -FilePath $exe -ArgumentList $shot.args -PassThru
             Start-Sleep -Seconds 6
             if ($process.HasExited) { throw "EasyNoise.exe exited with code $($process.ExitCode)" }
