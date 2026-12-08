@@ -189,6 +189,7 @@ if(WIN32)
       bcrypt
       dwmapi
       uxtheme
+      msimg32
   )
   target_include_directories(easynoise-app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app")
 

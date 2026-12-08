@@ -37,7 +37,9 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "audio_win.h"
 #include "deck_install.h"
+#include "deck_files.h"
 #include <dwmapi.h>
+#include <wincodec.h>
 #include <uxtheme.h>
 #include "en_core.h"
 #include "log.h"
@@ -635,6 +637,8 @@ static struct app {
 	BOOL has_available;
 	BOOL update_busy;
 	BOOL updated_start;
+	int start_page;  /* --page=N (screenshots) */
+	BOOL start_mini; /* --mini (screenshots) */
 	WCHAR rolled_back_from[32];
 
 	float shown_in, shown_out;
@@ -753,17 +757,111 @@ static void engine_restart(void)
 /* Controls                                                                  */
 /* ------------------------------------------------------------------------- */
 
-#define MAX_GROUPS 16
-static HWND g_groups[MAX_GROUPS];
-static int g_group_count;
+/* ------------------------------------------------------------------------- */
+/* Look: colours, fonts, pages                                               */
+/* ------------------------------------------------------------------------- */
+
+static struct {
+	BOOL dark;
+} T;
+
+/* Pages of the main window (0: always visible). */
+enum { PAGE_ALL, PAGE_OVERVIEW, PAGE_SOUND, PAGE_VOICE, PAGE_MUTE, PAGE_PRESETS, PAGE_SETTINGS, PAGE_COUNT };
+
+/* What a custom-drawn button is (window property "EN.kind"). */
+enum { KIND_NONE, KIND_NAV, KIND_TILE, KIND_VOICE, KIND_CHIP, KIND_BIGMUTE };
+
+struct palette {
+	COLORREF bg, side, card, ctl, ctl_hot, ctl_down, border, frame, text, dim;
+	COLORREF accent, accent_soft, accent_text, voice, voice_soft, voice_text, mute, mute_soft, mute_text, meter;
+};
+
+static const struct palette PAL_DARK = {
+	RGB(23, 24, 27), RGB(27, 28, 32), RGB(32, 34, 38), RGB(42, 45, 50), RGB(51, 54, 60), RGB(61, 64, 70),
+	RGB(58, 61, 68), RGB(44, 47, 52), RGB(236, 236, 238), RGB(154, 158, 166),
+	RGB(59, 130, 246), RGB(29, 43, 68), RGB(219, 234, 254), RGB(139, 92, 246), RGB(59, 42, 99), RGB(237, 233, 254),
+	RGB(239, 68, 68), RGB(42, 27, 29), RGB(254, 202, 202), RGB(52, 211, 153)};
+
+static const struct palette PAL_LIGHT = {
+	RGB(243, 244, 246), RGB(233, 235, 239), RGB(255, 255, 255), RGB(241, 243, 245), RGB(230, 233, 238), RGB(221, 225, 231),
+	RGB(207, 212, 219), RGB(224, 227, 232), RGB(29, 31, 35), RGB(96, 102, 112),
+	RGB(37, 99, 235), RGB(224, 234, 255), RGB(30, 58, 138), RGB(124, 58, 237), RGB(239, 231, 255), RGB(76, 29, 149),
+	RGB(220, 38, 38), RGB(253, 236, 236), RGB(153, 27, 27), RGB(22, 163, 74)};
+
+static struct {
+	BOOL dark;
+	struct palette p;
+	HBRUSH bg, side, card;
+	HFONT ui, bold, small, h1, icons;
+	int page;
+	int create_page; /* page of the controls being created */
+	HWND parent;     /* parent of the controls being created */
+	HWND nav[PAGE_COUNT];
+	HWND tiles[4];
+	HWND voice_tiles[16];
+	HWND mute_big;
+	HBITMAP voice_img[16][2]; /* [voice][active] */
+	int voice_img_size;
+	/* mini window */
+	HWND mini, mini_meter, mini_mute, mini_tiles[4], mini_chips[16], mini_preset;
+	ULONGLONG mini_hidden_at;
+} UI;
+
+struct card {
+	int page;
+	int x, y, w, h;
+	const WCHAR *de, *en;
+};
+
+static const struct card g_cards[] = {
+	{PAGE_OVERVIEW, 224, 64, 752, 180, L"Signalweg", L"Signal path"},
+	{PAGE_OVERVIEW, 500, 372, 476, 84, L"Vorher / Nachher", L"Before / after"},
+	{PAGE_SOUND, 224, 64, 752, 64, NULL, NULL},
+	{PAGE_SOUND, 224, 144, 420, 370, L"Stimm-Equalizer", L"Voice equalizer"},
+	{PAGE_SOUND, 660, 144, 316, 370, L"Dynamik", L"Dynamics"},
+	{PAGE_VOICE, 224, 340, 752, 140, L"Feinabstimmung", L"Fine tuning"},
+	{PAGE_MUTE, 224, 64, 752, 210, L"Stummschalten", L"Mute"},
+	{PAGE_PRESETS, 224, 64, 752, 130, L"Presets", L"Presets"},
+	{PAGE_SETTINGS, 224, 64, 752, 236, L"Allgemein", L"General"},
+	{PAGE_SETTINGS, 224, 316, 752, 92, L"Version", L"Version"},
+};
+
+static const struct {
+	const WCHAR *de, *en;
+	WCHAR glyph; /* Segoe MDL2 Assets / Fluent Icons */
+} g_pages[PAGE_COUNT] = {
+	{L"", L"", 0},
+	{L"Übersicht", L"Overview", 0xE80F},
+	{L"Klang", L"Sound", 0xE9E9},
+	{L"Stimme", L"Voice", 0xE720},
+	{L"Stumm & Hotkeys", L"Mute & hotkeys", 0xE765},
+	{L"Presets", L"Presets", 0xE728},
+	{L"Einstellungen", L"Settings", 0xE713},
+};
 
 static HWND make_control(const WCHAR *cls, const WCHAR *text, DWORD style, int x, int y, int w, int h, int id)
 {
-	HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), A.hwnd,
+	HWND parent = UI.parent ? UI.parent : A.hwnd;
+	HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), parent,
 				 (HMENU)(INT_PTR)id, A.instance, NULL);
-	if (c && (style & BS_TYPEMASK) == BS_GROUPBOX && wcscmp(cls, L"BUTTON") == 0 && g_group_count < MAX_GROUPS)
-		g_groups[g_group_count++] = c;
+	if (c) {
+		SetPropW(c, L"EN.page", (HANDLE)(INT_PTR)UI.create_page);
+		SendMessageW(c, WM_SETFONT, (WPARAM)UI.ui, FALSE);
+	}
 	return c;
+}
+
+static void set_kind(HWND c, int kind, int index)
+{
+	SetPropW(c, L"EN.kind", (HANDLE)(INT_PTR)kind);
+	SetPropW(c, L"EN.idx", (HANDLE)(INT_PTR)(index + 1));
+}
+
+static int kind_of(HWND c, int *index)
+{
+	if (index)
+		*index = (int)(INT_PTR)GetPropW(c, L"EN.idx") - 1;
+	return (int)(INT_PTR)GetPropW(c, L"EN.kind");
 }
 
 /* A value label shown grey while its setting is off. (Disabled static
@@ -771,31 +869,68 @@ static HWND make_control(const WCHAR *cls, const WCHAR *text, DWORD style, int x
 static void set_dim(HWND label, BOOL dim)
 {
 	if (dim)
-		SetPropW(label, L"EasyNoise.dim", (HANDLE)1);
+		SetPropW(label, L"EN.dim", (HANDLE)1);
 	else
-		RemovePropW(label, L"EasyNoise.dim");
+		RemovePropW(label, L"EN.dim");
 	InvalidateRect(label, NULL, TRUE);
 }
 
-/* ------------------------------------------------------------------------- */
-/* Dark mode                                                                 */
-/* ------------------------------------------------------------------------- */
+static HWND make_label(const WCHAR *text, int x, int y, int w, int h)
+{
+	return make_control(L"STATIC", text, SS_LEFT | SS_NOPREFIX, x, y, w, h, -1);
+}
 
-#define C_BG RGB(32, 33, 36)
-#define C_CTL RGB(45, 47, 52)
-#define C_CTL_HOT RGB(56, 59, 65)
-#define C_CTL_DOWN RGB(68, 72, 80)
-#define C_BORDER RGB(78, 81, 89)
-#define C_FRAME RGB(60, 62, 68)
-#define C_TEXT RGB(232, 232, 235)
-#define C_DIM RGB(140, 143, 150)
-#define C_ACCENT RGB(47, 125, 225)
-#define C_MUTED RGB(200, 55, 55)
+/* Small grey text, optionally centred. */
+static HWND make_note(const WCHAR *text, int x, int y, int w, int h, BOOL center)
+{
+	HWND c = make_control(L"STATIC", text, (center ? SS_CENTER : SS_LEFT) | SS_NOPREFIX, x, y, w, h, -1);
+	SendMessageW(c, WM_SETFONT, (WPARAM)UI.small, FALSE);
+	SetPropW(c, L"EN.note", (HANDLE)1);
+	return c;
+}
 
-static struct {
-	BOOL dark;
-	HBRUSH bg, ctl;
-} T;
+static HWND make_slider(int x, int y, int w, int id, int lo, int hi)
+{
+	HWND c = make_control(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, x, y, w, 28, id);
+	SendMessageW(c, TBM_SETRANGE, TRUE, MAKELPARAM(lo, hi));
+	SendMessageW(c, TBM_SETPAGESIZE, 0, 1);
+	SendMessageW(c, TBM_SETLINESIZE, 0, 1);
+	return c;
+}
+
+/* Upright slider, mixing-desk style: top is the highest value (stored
+ * negated, the trackbar has its minimum at the top). */
+static HWND make_vslider(int x, int y, int h, int id, int lo, int hi)
+{
+	HWND c = make_control(TRACKBAR_CLASSW, L"", TBS_VERT | TBS_NOTICKS | TBS_BOTH | WS_TABSTOP, x, y, 32, h, id);
+	SendMessageW(c, TBM_SETRANGEMIN, FALSE, -hi);
+	SendMessageW(c, TBM_SETRANGEMAX, TRUE, -lo);
+	SendMessageW(c, TBM_SETPAGESIZE, 0, 1);
+	SendMessageW(c, TBM_SETLINESIZE, 0, 1);
+	SetPropW(c, L"EN.vert", (HANDLE)1);
+	return c;
+}
+
+static void slider_set(HWND c, int value)
+{
+	SendMessageW(c, TBM_SETPOS, TRUE, GetPropW(c, L"EN.vert") ? -value : value);
+}
+
+static int slider_pos(HWND c)
+{
+	int v = (int)SendMessageW(c, TBM_GETPOS, 0, 0);
+	return GetPropW(c, L"EN.vert") ? -v : v;
+}
+
+static HWND make_switch(const WCHAR *text, int x, int y, int w, int id)
+{
+	return make_control(L"BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP, x, y, w, 24, id);
+}
+
+static HWND make_button(const WCHAR *text, int x, int y, int w, int h, int id)
+{
+	return make_control(L"BUTTON", text, BS_PUSHBUTTON | WS_TABSTOP, x, y, w, h, id);
+}
 
 static BOOL windows_prefers_dark(void)
 {
@@ -832,89 +967,142 @@ static void dark_menus(BOOL dark)
 		flush();
 }
 
+static HFONT make_font(int px, int weight, const WCHAR *face)
+{
+	return CreateFontW(-S(px), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+			   CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+}
+
+static int CALLBACK font_exists_proc(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD type, LPARAM found)
+{
+	(void)lf;
+	(void)tm;
+	(void)type;
+	*(BOOL *)found = TRUE;
+	return 0;
+}
+
+static BOOL font_exists(const WCHAR *face)
+{
+	LOGFONTW lf;
+	memset(&lf, 0, sizeof(lf));
+	lf.lfCharSet = DEFAULT_CHARSET;
+	wcsncpy_s(lf.lfFaceName, LF_FACESIZE, face, _TRUNCATE);
+	BOOL found = FALSE;
+	HDC dc = GetDC(NULL);
+	EnumFontFamiliesExW(dc, &lf, font_exists_proc, (LPARAM)&found, 0);
+	ReleaseDC(NULL, dc);
+	return found;
+}
+
+static void ui_fonts(void)
+{
+	const WCHAR *face = font_exists(L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI";
+	const WCHAR *display = font_exists(L"Segoe UI Variable Display") ? L"Segoe UI Variable Display" : L"Segoe UI";
+	UI.ui = make_font(13, FW_NORMAL, face);
+	UI.bold = make_font(13, FW_SEMIBOLD, face);
+	UI.small = make_font(11, FW_NORMAL, face);
+	UI.h1 = make_font(21, FW_BOLD, display);
+	UI.icons = make_font(16, FW_NORMAL, font_exists(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets");
+	A.font = UI.ui;
+}
+
+static void ui_refresh(void);
+
 static void theme_apply(void)
 {
 	T.dark = A.cfg.theme == 1 || (A.cfg.theme == 0 && windows_prefers_dark());
-	if (T.bg)
-		DeleteObject(T.bg);
-	if (T.ctl)
-		DeleteObject(T.ctl);
-	T.bg = CreateSolidBrush(T.dark ? C_BG : GetSysColor(COLOR_BTNFACE));
-	T.ctl = CreateSolidBrush(T.dark ? C_CTL : GetSysColor(COLOR_WINDOW));
+	UI.dark = T.dark;
+	UI.p = T.dark ? PAL_DARK : PAL_LIGHT;
+	if (UI.bg)
+		DeleteObject(UI.bg);
+	if (UI.side)
+		DeleteObject(UI.side);
+	if (UI.card)
+		DeleteObject(UI.card);
+	UI.bg = CreateSolidBrush(UI.p.bg);
+	UI.side = CreateSolidBrush(UI.p.side);
+	UI.card = CreateSolidBrush(UI.p.card);
 
-	/* Title bar: attribute 20 since Windows 10 20H1, 19 before. */
-	BOOL on = T.dark;
-	if (FAILED(DwmSetWindowAttribute(A.hwnd, 20, &on, sizeof(on))))
-		DwmSetWindowAttribute(A.hwnd, 19, &on, sizeof(on));
-	dark_menus(T.dark);
-
-	for (HWND c = GetWindow(A.hwnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
-		WCHAR cls[32];
-		GetClassNameW(c, cls, 32);
-		if (_wcsicmp(cls, L"ComboBox") == 0) {
-			SetWindowTheme(c, T.dark ? L"DarkMode_CFD" : NULL, NULL);
-		} else if (_wcsicmp(cls, PROGRESS_CLASSW) == 0) {
-			if (T.dark) {
+	HWND windows[2] = {A.hwnd, UI.mini};
+	for (int w = 0; w < 2; w++) {
+		if (!windows[w])
+			continue;
+		/* Title bar: attribute 20 since Windows 10 20H1, 19 before. */
+		BOOL on = T.dark;
+		if (FAILED(DwmSetWindowAttribute(windows[w], 20, &on, sizeof(on))))
+			DwmSetWindowAttribute(windows[w], 19, &on, sizeof(on));
+		for (HWND c = GetWindow(windows[w], GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+			WCHAR cls[32];
+			GetClassNameW(c, cls, 32);
+			if (_wcsicmp(cls, L"ComboBox") == 0) {
+				SetWindowTheme(c, T.dark ? L"DarkMode_CFD" : NULL, NULL);
+			} else if (_wcsicmp(cls, PROGRESS_CLASSW) == 0) {
 				SetWindowTheme(c, L"", L"");
-				SendMessageW(c, PBM_SETBKCOLOR, 0, (LPARAM)C_CTL);
-				SendMessageW(c, PBM_SETBARCOLOR, 0, (LPARAM)RGB(70, 190, 110));
-			} else {
-				SendMessageW(c, PBM_SETBKCOLOR, 0, (LPARAM)CLR_DEFAULT);
-				SendMessageW(c, PBM_SETBARCOLOR, 0, (LPARAM)CLR_DEFAULT);
-				SetWindowTheme(c, NULL, NULL);
+				SendMessageW(c, PBM_SETBKCOLOR, 0, (LPARAM)UI.p.ctl);
+				SendMessageW(c, PBM_SETBARCOLOR, 0, (LPARAM)UI.p.meter);
 			}
 		}
+		RedrawWindow(windows[w], NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 	}
-	/* Group boxes are painted by the window itself in dark mode. */
-	for (int i = 0; i < g_group_count; i++)
-		ShowWindow(g_groups[i], T.dark ? SW_HIDE : SW_SHOW);
-	RedrawWindow(A.hwnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
+	dark_menus(T.dark);
+}
+
+/* Which page area a point of the main window lies in, for its colour. */
+static HBRUSH area_brush(HWND parent, const RECT *r, COLORREF *color)
+{
+	if (parent == UI.mini) {
+		*color = UI.p.card;
+		return UI.card;
+	}
+	const int cx = (r->left + r->right) / 2, cy = (r->top + r->bottom) / 2;
+	if (cx < S(200)) {
+		*color = UI.p.side;
+		return UI.side;
+	}
+	for (size_t i = 0; i < ARRAYSIZE(g_cards); i++) {
+		const struct card *k = &g_cards[i];
+		if (k->page == UI.page && cx >= S(k->x) && cx < S(k->x + k->w) && cy >= S(k->y) && cy < S(k->y + k->h)) {
+			*color = UI.p.card;
+			return UI.card;
+		}
+	}
+	*color = UI.p.bg;
+	return UI.bg;
+}
+
+static HBRUSH control_brush(HWND ctl, COLORREF *color)
+{
+	RECT r;
+	HWND parent = GetParent(ctl);
+	GetWindowRect(ctl, &r);
+	MapWindowPoints(NULL, parent, (POINT *)&r, 2);
+	return area_brush(parent, &r, color);
 }
 
 static LRESULT theme_ctlcolor(UINT message, HDC dc, HWND ctl)
 {
-	const BOOL dim = GetPropW(ctl, L"EasyNoise.dim") != NULL;
 	if (message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX) {
 		if (!T.dark)
 			return 0;
-		SetTextColor(dc, C_TEXT);
-		SetBkColor(dc, C_CTL);
-		return (LRESULT)T.ctl;
+		SetTextColor(dc, UI.p.text);
+		SetBkColor(dc, UI.p.ctl);
+		static HBRUSH ctl_brush;
+		static COLORREF ctl_color = (COLORREF)-1;
+		if (ctl_color != UI.p.ctl) {
+			if (ctl_brush)
+				DeleteObject(ctl_brush);
+			ctl_brush = CreateSolidBrush(UI.p.ctl);
+			ctl_color = UI.p.ctl;
+		}
+		return (LRESULT)ctl_brush;
 	}
-	SetTextColor(dc, T.dark ? (dim ? C_DIM : C_TEXT) : GetSysColor(dim ? COLOR_GRAYTEXT : COLOR_BTNTEXT));
-	SetBkColor(dc, T.dark ? C_BG : GetSysColor(COLOR_BTNFACE));
-	return (LRESULT)T.bg;
-}
-
-/* Frames and titles of the group boxes (dark mode). */
-static void theme_paint(HDC dc)
-{
-	if (!T.dark)
-		return;
-	HFONT old_font = (HFONT)SelectObject(dc, A.font ? A.font : GetStockObject(DEFAULT_GUI_FONT));
-	HPEN pen = CreatePen(PS_SOLID, 1, C_FRAME);
-	HPEN old_pen = (HPEN)SelectObject(dc, pen);
-	HBRUSH old_brush = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
-	SetBkMode(dc, OPAQUE);
-	SetBkColor(dc, C_BG);
-	SetTextColor(dc, RGB(150, 185, 235));
-	for (int i = 0; i < g_group_count; i++) {
-		RECT r;
-		GetWindowRect(g_groups[i], &r);
-		MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2);
-		WCHAR title[96];
-		GetWindowTextW(g_groups[i], title, 96);
-		SIZE ts;
-		GetTextExtentPoint32W(dc, title, (int)wcslen(title), &ts);
-		const int top = r.top + ts.cy / 2;
-		RoundRect(dc, r.left, top, r.right, r.bottom, S(8), S(8));
-		RECT tr = {r.left + S(8), r.top, r.left + S(8) + ts.cx + S(8), r.top + ts.cy};
-		ExtTextOutW(dc, tr.left + S(4), tr.top, ETO_OPAQUE, &tr, title, (UINT)wcslen(title), NULL);
-	}
-	SelectObject(dc, old_brush);
-	SelectObject(dc, old_pen);
-	SelectObject(dc, old_font);
-	DeleteObject(pen);
+	COLORREF back;
+	HBRUSH brush = control_brush(ctl, &back);
+	const BOOL dim = GetPropW(ctl, L"EN.dim") != NULL || GetPropW(ctl, L"EN.note") != NULL;
+	SetTextColor(dc, dim ? UI.p.dim : UI.p.text);
+	SetBkColor(dc, back);
+	return (LRESULT)brush;
 }
 
 static void fill_round(HDC dc, const RECT *r, COLORREF fill, COLORREF border, int radius)
@@ -930,111 +1118,433 @@ static void fill_round(HDC dc, const RECT *r, COLORREF fill, COLORREF border, in
 	DeleteObject(p);
 }
 
-/* Buttons, check boxes and sliders drawn in dark colors. */
+static void draw_text(HDC dc, HFONT font, COLORREF color, const WCHAR *text, RECT r, UINT flags)
+{
+	HFONT old = (HFONT)SelectObject(dc, font);
+	SetBkMode(dc, TRANSPARENT);
+	SetTextColor(dc, color);
+	DrawTextW(dc, text, -1, &r, flags | DT_NOPREFIX);
+	SelectObject(dc, old);
+}
+
+/* A pill switch with its knob left (off) or right (on). */
+static void draw_switch(HDC dc, int x, int cy, BOOL on, BOOL enabled, COLORREF on_color)
+{
+	RECT r = {x, cy - S(10), x + S(36), cy + S(10)};
+	COLORREF fill = on ? (enabled ? on_color : UI.p.border) : UI.p.ctl_down;
+	fill_round(dc, &r, fill, on ? fill : UI.p.border, S(20));
+	const int k = S(14);
+	RECT knob = {on ? r.right - S(3) - k : r.left + S(3), cy - k / 2, 0, 0};
+	knob.right = knob.left + k;
+	knob.bottom = knob.top + k;
+	HBRUSH b = CreateSolidBrush(on ? RGB(255, 255, 255) : (T.dark ? RGB(170, 174, 182) : RGB(255, 255, 255)));
+	HPEN p = CreatePen(PS_SOLID, 1, on ? RGB(255, 255, 255) : UI.p.border);
+	HBRUSH ob = (HBRUSH)SelectObject(dc, b);
+	HPEN op = (HPEN)SelectObject(dc, p);
+	Ellipse(dc, knob.left, knob.top, knob.right, knob.bottom);
+	SelectObject(dc, ob);
+	SelectObject(dc, op);
+	DeleteObject(b);
+	DeleteObject(p);
+}
+
+static void draw_card(HDC dc, int x, int y, int w, int h, const WCHAR *title)
+{
+	RECT r = {S(x), S(y), S(x + w), S(y + h)};
+	fill_round(dc, &r, UI.p.card, UI.p.frame, S(14));
+	if (title) {
+		RECT t = {r.left + S(16), r.top + S(10), r.right - S(16), r.top + S(30)};
+		draw_text(dc, UI.bold, UI.p.text, title, t, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+	}
+}
+
+/* Pictures of the Stream Deck keys (built into the exe), for the voice
+ * tiles. Decoded with WIC. */
+static const GUID EN_CLSID_WICImagingFactory = {0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+static const GUID EN_IID_IWICImagingFactory = {0xec5ec8a9, 0xc395, 0x4314, {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}};
+static const GUID EN_GUID_WICPixelFormat32bppPBGRA = {0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
+
+static HBITMAP png_resource(const WCHAR *name, int size)
+{
+	int id = 0;
+	for (size_t i = 0; i < sizeof(en_deck_files) / sizeof(en_deck_files[0]); i++)
+		if (_wcsicmp(en_deck_files[i].name, name) == 0)
+			id = en_deck_files[i].id;
+	if (!id)
+		return NULL;
+	HRSRC res = FindResourceW(NULL, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));
+	HGLOBAL g = res ? LoadResource(NULL, res) : NULL;
+	BYTE *data = g ? (BYTE *)LockResource(g) : NULL;
+	DWORD len = res ? SizeofResource(NULL, res) : 0;
+	if (!data || !len)
+		return NULL;
+
+	HBITMAP result = NULL;
+	IWICImagingFactory *f = NULL;
+	IWICStream *st = NULL;
+	IWICBitmapDecoder *dec = NULL;
+	IWICBitmapFrameDecode *frame = NULL;
+	IWICBitmapScaler *sc = NULL;
+	IWICFormatConverter *cv = NULL;
+	if (FAILED(CoCreateInstance(&EN_CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &EN_IID_IWICImagingFactory,
+				    (void **)&f)))
+		goto done;
+	if (FAILED(f->lpVtbl->CreateStream(f, &st)) || FAILED(st->lpVtbl->InitializeFromMemory(st, data, len)))
+		goto done;
+	if (FAILED(f->lpVtbl->CreateDecoderFromStream(f, (IStream *)st, NULL, WICDecodeMetadataCacheOnDemand, &dec)) ||
+	    FAILED(dec->lpVtbl->GetFrame(dec, 0, &frame)))
+		goto done;
+	if (FAILED(f->lpVtbl->CreateBitmapScaler(f, &sc)) ||
+	    FAILED(sc->lpVtbl->Initialize(sc, (IWICBitmapSource *)frame, (UINT)size, (UINT)size,
+					   WICBitmapInterpolationModeHighQualityCubic)))
+		goto done;
+	if (FAILED(f->lpVtbl->CreateFormatConverter(f, &cv)) ||
+	    FAILED(cv->lpVtbl->Initialize(cv, (IWICBitmapSource *)sc, &EN_GUID_WICPixelFormat32bppPBGRA,
+					   WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom)))
+		goto done;
+	BITMAPINFO bi;
+	memset(&bi, 0, sizeof(bi));
+	bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+	bi.bmiHeader.biWidth = size;
+	bi.bmiHeader.biHeight = -size;
+	bi.bmiHeader.biPlanes = 1;
+	bi.bmiHeader.biBitCount = 32;
+	bi.bmiHeader.biCompression = BI_RGB;
+	void *bits = NULL;
+	result = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+	if (result && FAILED(cv->lpVtbl->CopyPixels(cv, NULL, (UINT)size * 4, (UINT)(size * size * 4), (BYTE *)bits))) {
+		DeleteObject(result);
+		result = NULL;
+	}
+done:
+	if (cv)
+		cv->lpVtbl->Release(cv);
+	if (sc)
+		sc->lpVtbl->Release(sc);
+	if (frame)
+		frame->lpVtbl->Release(frame);
+	if (dec)
+		dec->lpVtbl->Release(dec);
+	if (st)
+		st->lpVtbl->Release(st);
+	if (f)
+		f->lpVtbl->Release(f);
+	return result;
+}
+
+static void draw_bitmap(HDC dc, HBITMAP bmp, int x, int y, int size)
+{
+	if (!bmp)
+		return;
+	HDC mem = CreateCompatibleDC(dc);
+	HBITMAP old = (HBITMAP)SelectObject(mem, bmp);
+	BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+	AlphaBlend(dc, x, y, size, size, mem, 0, 0, size, size, bf);
+	SelectObject(mem, old);
+	DeleteDC(mem);
+}
+
+
+/* Order of g_voices; names of the Stream Deck key pictures. */
+static const WCHAR *const g_voice_img_ids[] = {L"monster", L"deep", L"high", L"robot", L"radio", L"hall", L"echo", L"vocoder", L"choir", L"ghost"};
+
+static void load_voice_images(void)
+{
+	const int size = S(56);
+	if (UI.voice_img_size == size)
+		return;
+	for (int i = 0; i < 16; i++)
+		for (int a = 0; a < 2; a++)
+			if (UI.voice_img[i][a]) {
+				DeleteObject(UI.voice_img[i][a]);
+				UI.voice_img[i][a] = NULL;
+			}
+	for (int i = 0; i < (int)ARRAYSIZE(g_voice_img_ids); i++) {
+		for (int a = 0; a < 2; a++) {
+			WCHAR name[96];
+			swprintf_s(name, 96, L"images\\voice_%ls_%ls@2x.png", g_voice_img_ids[i], a ? L"on" : L"off");
+			UI.voice_img[i][a] = png_resource(name, size);
+		}
+	}
+	UI.voice_img_size = size;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Drawing the controls                                                      */
+/* ------------------------------------------------------------------------- */
+
+static int active_voice(void);
+
+static void tile_texts(int index, const WCHAR **name, BOOL *on, WCHAR *detail, size_t chars)
+{
+	const struct sound *s = &A.cfg.snd;
+	detail[0] = 0;
+	switch (index) {
+	case 0:
+		*name = TR("Rauschfilter", "Noise filter");
+		*on = s->enabled;
+		if (s->atten >= ATTEN_MAX)
+			swprintf_s(detail, chars, TR("Stärke maximal · Nachfilter %ls", "Strength max · post filter %ls"),
+				   s->post_filter ? TR("an", "on") : TR("aus", "off"));
+		else
+			swprintf_s(detail, chars, TR("Stärke %d dB · Nachfilter %ls", "Strength %d dB · post filter %ls"), s->atten,
+				   s->post_filter ? TR("an", "on") : TR("aus", "off"));
+		break;
+	case 1:
+		*name = TR("Equalizer", "Equalizer");
+		*on = s->eq_enabled;
+		swprintf_s(detail, chars, TR("Bass %+d · Mitten %+d · Präsenz %+d · Höhen %+d", "Bass %+d · mids %+d · presence %+d · treble %+d"),
+			   s->bass, s->low_mid, s->presence, s->treble);
+		break;
+	case 2:
+		*name = TR("Kompressor", "Compressor");
+		*on = s->comp;
+		swprintf_s(detail, chars, TR("Stärke %d · %+d dB · Limiter %ls", "Strength %d · %+d dB · limiter %ls"), s->comp_strength,
+			   s->comp_makeup, s->limiter ? TR("an", "on") : TR("aus", "off"));
+		break;
+	default: {
+		*name = TR("Stimme", "Voice");
+		*on = A.cfg.vfx_enabled;
+		int v = active_voice();
+		if (!A.cfg.vfx_enabled)
+			wcscpy_s(detail, chars, TR("Normal – Stimmverzerrer aus", "Normal – voice changer off"));
+		else if (v >= 0)
+			swprintf_s(detail, chars, L"%ls", g_german ? g_voices[v].de : g_voices[v].en);
+		else
+			swprintf_s(detail, chars, TR("Tonhöhe %+d · eigener Effekt", "Pitch %+d · custom effect"), A.cfg.vfx_pitch);
+		break;
+	}
+	}
+}
+
+static LRESULT draw_trackbar(NMCUSTOMDRAW *cd, HWND tb)
+{
+	if (cd->dwDrawStage == CDDS_PREPAINT)
+		return CDRF_NOTIFYITEMDRAW;
+	if (cd->dwDrawStage != CDDS_ITEMPREPAINT)
+		return CDRF_DODEFAULT;
+	const BOOL enabled = IsWindowEnabled(tb);
+	const BOOL vert = GetPropW(tb, L"EN.vert") != NULL;
+	const BOOL voice = GetDlgCtrlID(tb) == ID_VFX_PITCH;
+	const COLORREF accent = enabled ? (voice ? UI.p.voice : UI.p.accent) : UI.p.border;
+	if (cd->dwItemSpec == TBCD_CHANNEL) {
+		RECT thumb;
+		SendMessageW(tb, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
+		RECT r = cd->rc, fill;
+		if (vert) {
+			const int mid = (r.left + r.right) / 2;
+			r.left = mid - S(3);
+			r.right = mid + S(3);
+			fill = r;
+			fill.top = (thumb.top + thumb.bottom) / 2;
+		} else {
+			const int mid = (r.top + r.bottom) / 2;
+			r.top = mid - S(3);
+			r.bottom = mid + S(3);
+			fill = r;
+			fill.right = (thumb.left + thumb.right) / 2;
+		}
+		fill_round(cd->hdc, &r, UI.p.ctl_down, UI.p.ctl_down, S(6));
+		if ((vert ? fill.bottom - fill.top : fill.right - fill.left) > 0)
+			fill_round(cd->hdc, &fill, accent, accent, S(6));
+		return CDRF_SKIPDEFAULT;
+	}
+	if (cd->dwItemSpec == TBCD_THUMB) {
+		RECT r = cd->rc;
+		const int d = S(18);
+		const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+		RECT k = {cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2};
+		fill_round(cd->hdc, &k, enabled ? RGB(255, 255, 255) : UI.p.ctl_hot, (cd->uItemState & CDIS_SELECTED) ? accent : UI.p.border, d);
+		return CDRF_SKIPDEFAULT;
+	}
+	return CDRF_SKIPDEFAULT; /* tics */
+}
+
 static LRESULT theme_custom_draw(NMHDR *hdr)
 {
-	if (!T.dark)
-		return CDRF_DODEFAULT;
 	NMCUSTOMDRAW *cd = (NMCUSTOMDRAW *)hdr;
 	WCHAR cls[32];
 	GetClassNameW(hdr->hwndFrom, cls, 32);
-
-	if (_wcsicmp(cls, TRACKBAR_CLASSW) == 0) {
-		if (cd->dwDrawStage == CDDS_PREPAINT)
-			return CDRF_NOTIFYITEMDRAW;
-		if (cd->dwDrawStage != CDDS_ITEMPREPAINT)
-			return CDRF_DODEFAULT;
-		const BOOL enabled = IsWindowEnabled(hdr->hwndFrom);
-		if (cd->dwItemSpec == TBCD_CHANNEL) {
-			RECT r = cd->rc;
-			const int mid = (r.top + r.bottom) / 2;
-			r.top = mid - S(2);
-			r.bottom = mid + S(2);
-			fill_round(cd->hdc, &r, C_FRAME, C_FRAME, S(4));
-			return CDRF_SKIPDEFAULT;
-		}
-		if (cd->dwItemSpec == TBCD_THUMB) {
-			RECT r = cd->rc;
-			const COLORREF c = enabled ? ((cd->uItemState & CDIS_SELECTED) ? RGB(90, 160, 245) : C_ACCENT) : C_BORDER;
-			fill_round(cd->hdc, &r, c, c, S(6));
-			return CDRF_SKIPDEFAULT;
-		}
-		return CDRF_SKIPDEFAULT; /* tics */
-	}
-
+	if (_wcsicmp(cls, TRACKBAR_CLASSW) == 0)
+		return draw_trackbar(cd, hdr->hwndFrom);
 	if (_wcsicmp(cls, L"Button") != 0 || cd->dwDrawStage != CDDS_PREPAINT)
 		return CDRF_DODEFAULT;
 
-	const LONG style = GetWindowLongW(hdr->hwndFrom, GWL_STYLE);
+	HWND btn = hdr->hwndFrom;
+	const LONG style = GetWindowLongW(btn, GWL_STYLE);
 	const LONG type = style & BS_TYPEMASK;
-	if (type == BS_GROUPBOX)
-		return CDRF_DODEFAULT;
 	const BOOL disabled = (cd->uItemState & CDIS_DISABLED) != 0;
 	const BOOL hot = (cd->uItemState & CDIS_HOT) != 0;
 	const BOOL pressed = (cd->uItemState & CDIS_SELECTED) != 0;
-	const BOOL checked = SendMessageW(hdr->hwndFrom, BM_GETCHECK, 0, 0) == BST_CHECKED;
+	int idx;
+	const int kind = kind_of(btn, &idx);
 	WCHAR text[160];
-	GetWindowTextW(hdr->hwndFrom, text, 160);
+	GetWindowTextW(btn, text, 160);
 	HDC dc = cd->hdc;
 	RECT r = cd->rc;
-	FillRect(dc, &r, T.bg);
-	SetBkMode(dc, TRANSPARENT);
-	SetTextColor(dc, disabled ? C_DIM : C_TEXT);
-	HFONT old_font = (HFONT)SelectObject(dc, A.font ? A.font : GetStockObject(DEFAULT_GUI_FONT));
+	COLORREF back;
+	FillRect(dc, &r, control_brush(btn, &back));
+	const COLORREF text_color = disabled ? UI.p.dim : UI.p.text;
 
-	if (type == BS_PUSHBUTTON || type == BS_DEFPUSHBUTTON || (style & BS_PUSHLIKE)) {
-		COLORREF fill = pressed ? C_CTL_DOWN : (hot ? C_CTL_HOT : C_CTL);
-		COLORREF border = C_BORDER;
-		if ((style & BS_PUSHLIKE) && checked) { /* the mute button */
-			fill = pressed ? RGB(160, 40, 40) : C_MUTED;
-			border = fill;
+	if (kind == KIND_NAV) {
+		const BOOL sel = UI.page == idx;
+		if (sel || hot)
+			fill_round(dc, &r, sel ? UI.p.accent_soft : UI.p.ctl, sel ? UI.p.accent_soft : UI.p.ctl, S(8));
+		WCHAR glyph[2] = {g_pages[idx].glyph, 0};
+		RECT ir = {r.left + S(12), r.top, r.left + S(36), r.bottom};
+		draw_text(dc, UI.icons, sel ? (T.dark ? RGB(147, 197, 253) : UI.p.accent) : UI.p.dim, glyph, ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		RECT tr = {r.left + S(44), r.top, r.right - S(8), r.bottom};
+		draw_text(dc, sel ? UI.bold : UI.ui, sel ? (T.dark ? RGB(255, 255, 255) : UI.p.accent_text) : UI.p.text, text, tr,
+			  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+	} else if (kind == KIND_TILE) {
+		const WCHAR *name;
+		BOOL on;
+		WCHAR detail[160];
+		tile_texts(idx, &name, &on, detail, 160);
+		const COLORREF color = idx == 3 ? UI.p.voice : UI.p.accent;
+		fill_round(dc, &r, hot ? UI.p.ctl : UI.p.card, on ? (idx == 3 ? UI.p.voice : UI.p.accent) : UI.p.frame, S(14));
+		RECT nr = {r.left + S(14), r.top + S(10), r.right - S(56), r.top + S(32)};
+		draw_text(dc, UI.bold, UI.p.text, name, nr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		draw_switch(dc, r.right - S(50), r.top + S(21), on, TRUE, color);
+		if (r.bottom - r.top > S(70)) {
+			RECT dr = {r.left + S(14), r.top + S(38), r.right - S(12), r.bottom - S(8)};
+			draw_text(dc, UI.small, UI.p.dim, detail, dr, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+		} else {
+			RECT dr = {r.left + S(14), r.top + S(30), r.right - S(12), r.bottom - S(4)};
+			draw_text(dc, UI.small, UI.p.dim, on ? TR("An", "On") : TR("Aus", "Off"), dr, DT_LEFT | DT_SINGLELINE);
 		}
+	} else if (kind == KIND_VOICE) {
+		const BOOL on = active_voice() == idx;
+		fill_round(dc, &r, on ? UI.p.voice_soft : (hot ? UI.p.ctl : UI.p.card), on ? UI.p.voice : UI.p.frame, S(14));
+		load_voice_images();
+		const int size = UI.voice_img_size;
+		draw_bitmap(dc, UI.voice_img[idx][on ? 1 : 0], (r.left + r.right - size) / 2, r.top + S(12), size);
+		RECT nr = {r.left + S(4), r.top + S(12) + size + S(6), r.right - S(4), r.top + S(12) + size + S(24)};
+		draw_text(dc, UI.bold, on ? UI.p.voice_text : UI.p.text, g_german ? g_voices[idx].de : g_voices[idx].en, nr,
+			  DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+	} else if (kind == KIND_CHIP) {
+		const BOOL on = idx == 0 ? !A.cfg.vfx_enabled : active_voice() == idx - 1;
+		fill_round(dc, &r, on ? UI.p.voice_soft : (hot ? UI.p.ctl_hot : UI.p.ctl), on ? UI.p.voice : UI.p.frame, S(8));
+		draw_text(dc, UI.small, on ? UI.p.voice_text : UI.p.text, text, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	} else if (kind == KIND_BIGMUTE) {
+		const BOOL on = A.muted;
+		fill_round(dc, &r, on ? UI.p.mute : (pressed ? UI.p.ctl_down : (hot ? UI.p.ctl_hot : UI.p.mute_soft)),
+			   UI.p.mute, S(14));
+		WCHAR glyph[2] = {0xF781, 0}; /* MicOff */
+		if (!font_exists(L"Segoe Fluent Icons"))
+			glyph[0] = 0xEC54;
+		RECT ir = {r.left + S(14), r.top, r.left + S(44), r.bottom};
+		draw_text(dc, UI.icons, on ? RGB(255, 255, 255) : UI.p.mute, glyph, ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		RECT tr = {r.left + S(50), r.top, r.right - S(10), r.bottom};
+		draw_text(dc, UI.bold, on ? RGB(255, 255, 255) : UI.p.mute_text,
+			  on ? TR("Stumm – Klick schaltet frei", "Muted – click to unmute") : TR("Stummschalten", "Mute"), tr,
+			  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	} else if (type == BS_PUSHBUTTON || type == BS_DEFPUSHBUTTON || (style & BS_PUSHLIKE)) {
+		COLORREF fill = pressed ? UI.p.ctl_down : (hot ? UI.p.ctl_hot : UI.p.ctl);
 		if (disabled)
-			fill = C_BG;
-		fill_round(dc, &r, fill, border, S(6));
-		DrawTextW(dc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			fill = back;
+		fill_round(dc, &r, fill, UI.p.border, S(8));
+		draw_text(dc, UI.ui, text_color, text, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	} else {
-		const int box = S(14);
-		RECT b = {r.left + S(1), (r.top + r.bottom - box) / 2, r.left + S(1) + box, (r.top + r.bottom - box) / 2 + box};
-		const COLORREF fill = checked ? (disabled ? C_BORDER : C_ACCENT) : C_CTL;
-		const COLORREF border = checked ? fill : (hot ? RGB(120, 124, 133) : C_BORDER);
-		fill_round(dc, &b, fill, border, S(4));
-		if (checked) {
-			HPEN pen = CreatePen(PS_SOLID, S(2), RGB(255, 255, 255));
-			HPEN op = (HPEN)SelectObject(dc, pen);
-			POINT pts[3] = {{b.left + box * 3 / 14, b.top + box * 7 / 14},
-					{b.left + box * 6 / 14, b.top + box * 10 / 14},
-					{b.left + box * 11 / 14, b.top + box * 4 / 14}};
-			Polyline(dc, pts, 3);
-			SelectObject(dc, op);
-			DeleteObject(pen);
-		}
+		/* check boxes are switches */
+		const BOOL checked = SendMessageW(btn, BM_GETCHECK, 0, 0) == BST_CHECKED;
+		const BOOL voice = GetDlgCtrlID(btn) == ID_VFX_ENABLED;
+		draw_switch(dc, r.left + S(1), (r.top + r.bottom) / 2, checked, !disabled, voice ? UI.p.voice : UI.p.accent);
 		RECT tr = r;
-		tr.left = b.right + S(6);
-		DrawTextW(dc, text, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+		tr.left += S(46);
+		draw_text(dc, UI.ui, text_color, text, tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
-	if ((cd->uItemState & CDIS_FOCUS) && !(SendMessageW(hdr->hwndFrom, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+	if ((cd->uItemState & CDIS_FOCUS) && !(SendMessageW(btn, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
 		RECT f = r;
 		InflateRect(&f, -S(2), -S(2));
-		SetTextColor(dc, C_TEXT);
+		SetTextColor(dc, UI.p.text);
 		DrawFocusRect(dc, &f);
 	}
-	SelectObject(dc, old_font);
 	return CDRF_SKIPDEFAULT;
 }
 
-static HWND make_label(const WCHAR *text, int x, int y, int w, int h)
+/* Sidebar, page title and cards of the main window. */
+static void paint_main(HDC dc, const RECT *client)
 {
-	return make_control(L"STATIC", text, SS_LEFT, x, y, w, h, -1);
+	FillRect(dc, client, UI.bg);
+	RECT side = {0, 0, S(200), client->bottom};
+	FillRect(dc, &side, UI.side);
+	RECT line = {S(200) - 1, 0, S(200), client->bottom};
+	HBRUSH lb = CreateSolidBrush(UI.p.frame);
+	FillRect(dc, &line, lb);
+	DeleteObject(lb);
+
+	DrawIconEx(dc, S(18), S(18), A.icon_small, S(22), S(22), 0, NULL, DI_NORMAL);
+	RECT name = {S(48), S(14), S(196), S(44)};
+	draw_text(dc, UI.bold, UI.p.text, L"EasyNoise", name, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+	WCHAR ver[96];
+	if (A.has_available)
+		swprintf_s(ver, 96, TR("Update %d.%d.%d verfügbar", "Update %d.%d.%d available"), A.available.major,
+			   A.available.minor, A.available.patch);
+	else
+		swprintf_s(ver, 96, L"Version %ls", EN_VERSION_WSTRING);
+	RECT vr = {S(20), client->bottom - S(34), S(196), client->bottom - S(12)};
+	draw_text(dc, UI.small, A.has_available ? UI.p.accent : UI.p.dim, ver, vr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+	RECT title = {S(224), S(14), S(760), S(48)};
+	draw_text(dc, UI.h1, UI.p.text, g_german ? g_pages[UI.page].de : g_pages[UI.page].en, title,
+		  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+	for (size_t i = 0; i < ARRAYSIZE(g_cards); i++) {
+		const struct card *k = &g_cards[i];
+		if (k->page == UI.page)
+			draw_card(dc, k->x, k->y, k->w, k->h, k->de ? (g_german ? k->de : k->en) : NULL);
+	}
+
+	if (UI.page == PAGE_OVERVIEW) {
+		/* microphone → AI filter → output */
+		RECT chip = {S(552), S(118), S(648), S(144)};
+		fill_round(dc, &chip, UI.p.accent, UI.p.accent, S(26));
+		draw_text(dc, UI.bold, RGB(255, 255, 255), TR("KI-Filter", "AI filter"), chip, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		RECT a1 = {S(536), S(118), S(552), S(144)}, a2 = {S(648), S(118), S(664), S(144)};
+		draw_text(dc, UI.ui, UI.p.dim, L"›", a1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		draw_text(dc, UI.ui, UI.p.dim, L"›", a2, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	}
 }
 
-static HWND make_slider(int x, int y, int w, int id, int lo, int hi)
+static void show_page(int page)
 {
-	HWND c = make_control(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, x, y, w, 26, id);
-	SendMessageW(c, TBM_SETRANGE, TRUE, MAKELPARAM(lo, hi));
-	SendMessageW(c, TBM_SETPAGESIZE, 0, 1);
-	SendMessageW(c, TBM_SETLINESIZE, 0, 1);
-	return c;
+	if (page <= PAGE_ALL || page >= PAGE_COUNT)
+		page = PAGE_OVERVIEW;
+	UI.page = page;
+	SendMessageW(A.hwnd, WM_SETREDRAW, FALSE, 0);
+	for (HWND c = GetWindow(A.hwnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+		const int p = (int)(INT_PTR)GetPropW(c, L"EN.page");
+		ShowWindow(c, p == PAGE_ALL || p == page ? SW_SHOWNA : SW_HIDE);
+	}
+	SendMessageW(A.hwnd, WM_SETREDRAW, TRUE, 0);
+	RedrawWindow(A.hwnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+/* Repaints everything that shows settings (tiles, voice keys, mini window). */
+static void ui_refresh(void)
+{
+	for (int i = 0; i < 4; i++) {
+		if (UI.tiles[i])
+			InvalidateRect(UI.tiles[i], NULL, FALSE);
+		if (UI.mini_tiles[i])
+			InvalidateRect(UI.mini_tiles[i], NULL, FALSE);
+	}
+	for (int i = 0; i < 16; i++) {
+		if (UI.voice_tiles[i])
+			InvalidateRect(UI.voice_tiles[i], NULL, FALSE);
+		if (UI.mini_chips[i])
+			InvalidateRect(UI.mini_chips[i], NULL, FALSE);
+	}
+	if (UI.mute_big)
+		InvalidateRect(UI.mute_big, NULL, FALSE);
+	if (A.mute_button)
+		InvalidateRect(A.mute_button, NULL, FALSE);
+	if (UI.mini_mute)
+		InvalidateRect(UI.mini_mute, NULL, FALSE);
+	if (UI.mini && IsWindowVisible(UI.mini))
+		InvalidateRect(UI.mini, NULL, TRUE);
 }
 
 static void show_atten_text(void)
@@ -1189,7 +1699,7 @@ static void show_vfx_state(void)
 static void show_vfx_controls(void)
 {
 	SendMessageW(A.vfx_check, BM_SETCHECK, A.cfg.vfx_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(A.vfx_slider, TBM_SETPOS, TRUE, A.cfg.vfx_pitch);
+	slider_set(A.vfx_slider, A.cfg.vfx_pitch);
 	SendMessageW(A.vfx_combo, CB_SETCURSEL, (WPARAM)A.cfg.vfx_effect, 0);
 	show_vfx_state();
 }
@@ -1253,185 +1763,174 @@ static void enable_dyn_controls(void)
 
 static int A_content_height;
 
+#define ID_NAV 600         /* + page */
+#define ID_TILE 620        /* + tile */
+#define ID_VOICE_TILE 640  /* + voice */
+#define ID_MUTE_BIG 660
+#define ID_PITCH_MINUS 661
+#define ID_PITCH_PLUS 662
+#define ID_MINI_MUTE 670
+#define ID_MINI_TILE 680   /* + tile */
+#define ID_MINI_CHIP 690   /* + 0 = off, 1.. voices */
+#define ID_MINI_PRESET 710
+#define ID_MINI_OPEN 711
+#define ID_MINI_EXIT 712
+
+#define WINDOW_W 1000
+#define WINDOW_H 680
+#define MINI_W 340
+#define MINI_H 476
+#define MINI_CLASS L"EasyNoiseMini"
+
 static void create_controls(void)
 {
-	/* Left column: devices, noise filter, equalizer, meters. */
-	int y = 12;
-	int left = 14, width = 452;
+	UI.parent = A.hwnd;
 
-	make_label(TR("Mikrofon (Eingang):", "Microphone (input):"), left, y, width, 18);
-	A.in_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left, y + 18, width, 240,
-				  ID_IN_COMBO);
-	y += 52;
-
-	make_label(TR("Ausgabe (virtuelles Gerät, z. B. \"Cable Input\"):", "Output (virtual device, e.g. \"Cable Input\"):"),
-		   left, y, width, 18);
-	A.out_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left, y + 18, width,
-				   240, ID_OUT_COMBO);
-	y += 52;
-
-	make_label(TR("Mikrofon-Kanal:", "Microphone channel:"), left, y + 4, 134, 18);
-	A.channel_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left + 138, y, 144,
-				       200, ID_CHANNEL_COMBO);
-	make_control(L"BUTTON", TR("Geräte neu laden", "Reload devices"), BS_PUSHBUTTON | WS_TABSTOP, left + 296, y - 1,
-		     width - 296, 26, ID_REFRESH);
-	y += 40;
-
-	A.enabled_check = make_control(L"BUTTON", TR("Rauschunterdrückung aktiv", "Noise suppression on"),
-				       BS_AUTOCHECKBOX | WS_TABSTOP, left, y, width, 20, ID_ENABLED);
-	y += 26;
-
-	make_label(TR("Stärke:", "Strength:"), left + 18, y + 3, 56, 18);
-	A.atten_slider = make_slider(left + 76, y, 280, ID_ATTEN, ATTEN_MIN, ATTEN_MAX);
-	A.atten_value = make_label(L"", left + 364, y + 3, 90, 18);
-	y += 28;
-
-	A.post_check = make_control(L"BUTTON", TR("Nachfilter (entfernt Restrauschen)", "Post filter (removes remaining noise)"),
-				    BS_AUTOCHECKBOX | WS_TABSTOP, left + 18, y, width - 18, 20, ID_POST_FILTER);
-	y += 32;
-
-	make_control(L"BUTTON", TR("Stimm-Equalizer", "Voice equalizer"), BS_GROUPBOX, left - 4, y, width + 8, 190,
-		     ID_EQ_GROUP);
-	y += 22;
-	A.eq_check = make_control(L"BUTTON", TR("Equalizer aktiv", "Equalizer on"), BS_AUTOCHECKBOX | WS_TABSTOP,
-				  left + 10, y, 200, 20, ID_EQ_ENABLED);
-	A.low_cut_check = make_control(L"BUTTON", TR("Tiefenfilter (80 Hz)", "Low cut (80 Hz)"),
-				       BS_AUTOCHECKBOX | WS_TABSTOP, left + 230, y, 210, 20, ID_EQ_LOW_CUT);
-	y += 28;
-
-	static const struct {
-		const WCHAR *de, *en;
-	} names[4] = {
-		{L"Bass (180 Hz)", L"Bass (180 Hz)"},
-		{L"Tiefmitten (400 Hz)", L"Low mids (400 Hz)"},
-		{L"Präsenz (3,5 kHz)", L"Presence (3.5 kHz)"},
-		{L"Höhen (8 kHz)", L"Treble (8 kHz)"},
-	};
-	const int slider_ids[4] = {ID_EQ_BASS, ID_EQ_LOW_MID, ID_EQ_PRESENCE, ID_EQ_TREBLE};
-	for (int i = 0; i < 4; i++) {
-		make_label(g_german ? names[i].de : names[i].en, left + 10, y + 3, 130, 18);
-		A.eq_slider[i] = make_slider(left + 142, y, 230, slider_ids[i], -EQ_RANGE, EQ_RANGE);
-		A.eq_value[i] = make_label(L"", left + 380, y + 3, 70, 18);
-		y += 30;
+	/* Sidebar */
+	UI.create_page = PAGE_ALL;
+	for (int p = PAGE_OVERVIEW; p < PAGE_COUNT; p++) {
+		UI.nav[p] = make_button(g_german ? g_pages[p].de : g_pages[p].en, 10, 64 + (p - 1) * 44, 180, 40, ID_NAV + p);
+		set_kind(UI.nav[p], KIND_NAV, p);
 	}
-	y += 14;
+	A.status = make_control(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 224, 626, 752, 40, ID_STATUS);
+	SetPropW(A.status, L"EN.note", (HANDLE)1);
 
-	make_control(L"BUTTON", TR("Stimmverzerrer", "Voice changer"), BS_GROUPBOX, left - 4, y, width + 8, 108, -1);
-	y += 22;
-	A.vfx_check = make_control(L"BUTTON", TR("Stimmverzerrer aktiv", "Voice changer on"), BS_AUTOCHECKBOX | WS_TABSTOP,
-				   left + 10, y, 200, 20, ID_VFX_ENABLED);
-	y += 26;
-	make_label(TR("Tonhöhe:", "Pitch:"), left + 10, y + 3, 130, 18);
-	A.vfx_slider = make_slider(left + 142, y, 230, ID_VFX_PITCH, -EN_VFX_PITCH_RANGE, EN_VFX_PITCH_RANGE);
-	A.vfx_value = make_label(L"", left + 380, y + 3, 70, 18);
-	y += 30;
-	make_label(TR("Effekt:", "Effect:"), left + 10, y + 4, 130, 18);
-	A.vfx_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left + 142, y, 300, 200,
-				   ID_VFX_EFFECT);
-	y += 44;
+	/* Overview */
+	UI.create_page = PAGE_OVERVIEW;
+	make_note(TR("Mikrofon", "Microphone"), 240, 98, 290, 16, FALSE);
+	A.in_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 240, 116, 290, 300, ID_IN_COMBO);
+	make_note(TR("Ausgabe (z. B. „CABLE Input“ für Discord)", "Output (e.g. \"CABLE Input\" for Discord)"), 670, 98, 290, 16, FALSE);
+	A.out_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 670, 116, 290, 300, ID_OUT_COMBO);
+	make_note(TR("Kanal", "Channel"), 240, 162, 60, 16, FALSE);
+	A.channel_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 300, 158, 190, 200, ID_CHANNEL_COMBO);
+	make_button(TR("Geräte neu laden", "Reload devices"), 500, 157, 160, 28, ID_REFRESH);
+	make_note(TR("Eingang", "Input"), 240, 200, 200, 16, FALSE);
+	A.meter_in = make_control(PROGRESS_CLASSW, L"", PBS_SMOOTH, 240, 218, 330, 10, ID_METER_IN);
+	make_note(TR("Ausgang (gefiltert)", "Output (filtered)"), 630, 200, 200, 16, FALSE);
+	A.meter_out = make_control(PROGRESS_CLASSW, L"", PBS_SMOOTH, 630, 218, 330, 10, ID_METER_OUT);
+	for (int i = 0; i < 4; i++) {
+		UI.tiles[i] = make_button(L"", 224 + i * 191, 260, 179, 96, ID_TILE + i);
+		set_kind(UI.tiles[i], KIND_TILE, i);
+	}
+	UI.mute_big = make_button(TR("Stummschalten", "Mute"), 224, 372, 260, 84, ID_MUTE_BIG);
+	set_kind(UI.mute_big, KIND_BIGMUTE, 0);
+	A.test_record = make_button(TR("5 s aufnehmen", "Record 5 s"), 516, 402, 112, 28, ID_TEST_RECORD);
+	A.test_original = make_button(TR("Original", "Original"), 634, 402, 100, 28, ID_TEST_ORIGINAL);
+	A.test_filtered = make_button(TR("Gefiltert", "Filtered"), 740, 402, 100, 28, ID_TEST_FILTERED);
+	A.test_stop = make_button(L"Stop", 846, 402, 114, 28, ID_TEST_STOP);
+	A.test_label = make_note(TR("Aufnehmen, dann vergleichen (über den Standard-Lautsprecher).",
+				    "Record, then compare (plays on the default speakers)."), 516, 434, 444, 16, FALSE);
 
-	make_label(TR("Eingang:", "Input:"), left, y + 1, 62, 18);
-	A.meter_in = make_control(PROGRESS_CLASSW, L"", PBS_SMOOTH, left + 64, y, width - 64, 14, ID_METER_IN);
-	y += 20;
-	make_label(TR("Ausgang:", "Output:"), left, y + 1, 62, 18);
-	A.meter_out = make_control(PROGRESS_CLASSW, L"", PBS_SMOOTH, left + 64, y, width - 64, 14, ID_METER_OUT);
-	y += 26;
+	/* Sound */
+	UI.create_page = PAGE_SOUND;
+	A.enabled_check = make_switch(TR("Rauschfilter", "Noise filter"), 240, 84, 170, ID_ENABLED);
+	make_label(TR("Stärke", "Strength"), 420, 88, 60, 18);
+	A.atten_slider = make_slider(480, 82, 270, ID_ATTEN, ATTEN_MIN, ATTEN_MAX);
+	A.atten_value = make_label(L"", 756, 88, 80, 18);
+	A.post_check = make_switch(TR("Nachfilter", "Post filter"), 836, 84, 128, ID_POST_FILTER);
 
-	A.status = make_control(L"STATIC", L"", SS_LEFT, left, y, width, 36, ID_STATUS);
-	y += 40;
-	int left_bottom = y;
+	A.eq_check = make_switch(TR("Aktiv", "On"), 240, 178, 110, ID_EQ_ENABLED);
+	A.low_cut_check = make_switch(TR("Tiefenfilter 80 Hz", "Low cut 80 Hz"), 380, 178, 250, ID_EQ_LOW_CUT);
+	static const struct {
+		const WCHAR *de, *en, *hz;
+	} eq_names[4] = {
+		{L"Bass", L"Bass", L"180 Hz"},
+		{L"Tiefmitten", L"Low mids", L"400 Hz"},
+		{L"Präsenz", L"Presence", L"3,5 kHz"},
+		{L"Höhen", L"Treble", L"8 kHz"},
+	};
+	const int eq_ids[4] = {ID_EQ_BASS, ID_EQ_LOW_MID, ID_EQ_PRESENCE, ID_EQ_TREBLE};
+	for (int i = 0; i < 4; i++) {
+		const int x0 = 240 + i * 97;
+		A.eq_value[i] = make_control(L"STATIC", L"", SS_CENTER | SS_NOPREFIX, x0, 214, 97, 18, -1);
+		SendMessageW(A.eq_value[i], WM_SETFONT, (WPARAM)UI.bold, FALSE);
+		A.eq_slider[i] = make_vslider(x0 + 32, 236, 220, eq_ids[i], -EQ_RANGE, EQ_RANGE);
+		make_control(L"STATIC", g_german ? eq_names[i].de : eq_names[i].en, SS_CENTER | SS_NOPREFIX, x0, 462, 97, 18, -1);
+		make_note(eq_names[i].hz, x0, 480, 97, 16, TRUE);
+	}
 
-	/* Right column: dynamics, mute, presets, test, app settings. */
-	y = 6;
-	left = 494;
+	A.gate_check = make_switch(L"Gate", 676, 178, 80, ID_GATE);
+	A.comp_check = make_switch(TR("Kompressor", "Compressor"), 760, 178, 120, ID_COMP);
+	A.limiter_check = make_switch(L"Limiter", 884, 178, 90, ID_LIMITER);
+	static const struct {
+		const WCHAR *de, *en, *sub_de, *sub_en;
+	} dyn_names[3] = {
+		{L"Gate", L"Gate", L"Schwelle", L"threshold"},
+		{L"Kompressor", L"Compressor", L"Stärke", L"strength"},
+		{L"Lauter", L"Louder", L"Aufholen", L"make-up"},
+	};
+	HWND *dyn_values[3] = {&A.gate_value, &A.comp_value, &A.makeup_value};
+	HWND *dyn_sliders[3] = {&A.gate_slider, &A.comp_slider, &A.makeup_slider};
+	const int dyn_ids[3] = {ID_GATE_DB, ID_COMP_STRENGTH, ID_COMP_MAKEUP};
+	const int dyn_lo[3] = {GATE_MIN, COMP_MIN, 0}, dyn_hi[3] = {GATE_MAX, COMP_MAX, MAKEUP_MAX};
+	for (int i = 0; i < 3; i++) {
+		const int x0 = 676 + i * 96;
+		*dyn_values[i] = make_control(L"STATIC", L"", SS_CENTER | SS_NOPREFIX, x0, 214, 96, 18, -1);
+		SendMessageW(*dyn_values[i], WM_SETFONT, (WPARAM)UI.bold, FALSE);
+		*dyn_sliders[i] = make_vslider(x0 + 32, 236, 220, dyn_ids[i], dyn_lo[i], dyn_hi[i]);
+		make_control(L"STATIC", g_german ? dyn_names[i].de : dyn_names[i].en, SS_CENTER | SS_NOPREFIX, x0, 462, 96, 18, -1);
+		make_note(g_german ? dyn_names[i].sub_de : dyn_names[i].sub_en, x0, 480, 96, 16, TRUE);
+	}
 
-	make_control(L"BUTTON", TR("Lautstärke-Regelung", "Level control"), BS_GROUPBOX, left - 4, y, width + 8, 196, -1);
-	y += 22;
-	A.gate_check = make_control(L"BUTTON", TR("Noise Gate (Sprechpausen ganz stumm)", "Noise gate (silent pauses)"),
-				    BS_AUTOCHECKBOX | WS_TABSTOP, left + 10, y, width - 20, 20, ID_GATE);
-	y += 24;
-	make_label(TR("Schwelle:", "Threshold:"), left + 28, y + 3, 100, 18);
-	A.gate_slider = make_slider(left + 130, y, 242, ID_GATE_DB, GATE_MIN, GATE_MAX);
-	A.gate_value = make_label(L"", left + 380, y + 3, 70, 18);
-	y += 30;
-	A.comp_check = make_control(L"BUTTON", TR("Kompressor (gleicht laut und leise aus)", "Compressor (evens out loud and quiet)"),
-				    BS_AUTOCHECKBOX | WS_TABSTOP, left + 10, y, width - 20, 20, ID_COMP);
-	y += 24;
-	make_label(TR("Stärke:", "Strength:"), left + 28, y + 3, 100, 18);
-	A.comp_slider = make_slider(left + 130, y, 242, ID_COMP_STRENGTH, COMP_MIN, COMP_MAX);
-	A.comp_value = make_label(L"", left + 380, y + 3, 70, 18);
-	y += 28;
-	make_label(TR("Lauter machen:", "Make-up gain:"), left + 28, y + 3, 100, 18);
-	A.makeup_slider = make_slider(left + 130, y, 242, ID_COMP_MAKEUP, 0, MAKEUP_MAX);
-	A.makeup_value = make_label(L"", left + 380, y + 3, 70, 18);
-	y += 30;
-	A.limiter_check = make_control(L"BUTTON", TR("Limiter (verhindert Übersteuern)", "Limiter (prevents clipping)"),
-				       BS_AUTOCHECKBOX | WS_TABSTOP, left + 10, y, width - 20, 20, ID_LIMITER);
-	y += 36;
+	/* Voice */
+	UI.create_page = PAGE_VOICE;
+	A.vfx_check = make_switch(TR("Stimmverzerrer", "Voice changer"), 806, 20, 170, ID_VFX_ENABLED);
+	for (int i = 0; i < VOICE_COUNT && i < 10; i++) {
+		UI.voice_tiles[i] = make_button(g_german ? g_voices[i].de : g_voices[i].en, 224 + (i % 5) * 153, 64 + (i / 5) * 134,
+						140, 122, ID_VOICE_TILE + i);
+		set_kind(UI.voice_tiles[i], KIND_VOICE, i);
+	}
+	make_label(TR("Tonhöhe", "Pitch"), 240, 384, 90, 18);
+	make_button(L"−", 334, 378, 36, 32, ID_PITCH_MINUS);
+	A.vfx_slider = make_slider(376, 380, 440, ID_VFX_PITCH, -EN_VFX_PITCH_RANGE, EN_VFX_PITCH_RANGE);
+	make_button(L"+", 822, 378, 36, 32, ID_PITCH_PLUS);
+	A.vfx_value = make_label(L"", 868, 384, 96, 18);
+	make_label(TR("Effekt", "Effect"), 240, 434, 90, 18);
+	A.vfx_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 334, 430, 300, 300, ID_VFX_EFFECT);
+	make_note(TR("Jede Stimme gibt es auch als Stream-Deck-Taste – mit demselben Bild.",
+		     "Every voice is also a Stream Deck key – with the same picture."), 224, 496, 752, 18, FALSE);
 
-	make_control(L"BUTTON", TR("Stummschalten", "Mute"), BS_GROUPBOX, left - 4, y, width + 8, 92, -1);
-	y += 22;
-	A.mute_button = make_control(L"BUTTON", TR("Stumm", "Mute"), BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP, left + 10, y,
-				     110, 28, ID_MUTE);
-	make_label(TR("Hotkey:", "Hotkey:"), left + 134, y + 6, 60, 18);
-	A.hotkey_mode_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left + 196, y + 2,
-					   246, 120, ID_HOTKEY_MODE);
-	y += 34;
-	make_label(TR("Taste:", "Key:"), left + 134, y + 4, 60, 18);
-	A.hotkey_ctrl = make_control(HOTKEY_CLASSW, L"", WS_BORDER | WS_TABSTOP, left + 196, y, 246, 24, ID_HOTKEY);
-	A.hotkey_label = make_label(L"", left + 10, y + 4, 120, 18);
-	y += 42;
+	/* Mute & hotkeys */
+	UI.create_page = PAGE_MUTE;
+	A.mute_button = make_button(TR("Stummschalten", "Mute"), 240, 104, 260, 72, ID_MUTE);
+	set_kind(A.mute_button, KIND_BIGMUTE, 0);
+	make_label(TR("Hotkey", "Hotkey"), 530, 108, 70, 18);
+	A.hotkey_mode_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 600, 104, 360, 120, ID_HOTKEY_MODE);
+	make_label(TR("Taste", "Key"), 530, 148, 70, 18);
+	A.hotkey_ctrl = make_control(HOTKEY_CLASSW, L"", WS_BORDER | WS_TABSTOP, 600, 144, 360, 26, ID_HOTKEY);
+	A.hotkey_label = make_label(L"", 600, 180, 360, 18);
+	make_note(TR("Push-to-Talk: Das Mikrofon ist stumm, solange die Taste nicht gedrückt ist. Hotkeys funktionieren auch im Spiel.",
+		     "Push-to-talk: the microphone is muted while the key is not held. Hotkeys work in games too."),
+		  240, 222, 720, 36, FALSE);
 
-	make_control(L"BUTTON", TR("Presets", "Presets"), BS_GROUPBOX, left - 4, y, width + 8, 62, -1);
-	y += 24;
-	A.preset_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP, left + 10, y,
-				      220, 240, ID_PRESET_COMBO);
-	make_control(L"BUTTON", TR("Speichern", "Save"), BS_PUSHBUTTON | WS_TABSTOP, left + 240, y - 1, 96, 26, ID_PRESET_SAVE);
-	A.preset_delete = make_control(L"BUTTON", TR("Löschen", "Delete"), BS_PUSHBUTTON | WS_TABSTOP, left + 344, y - 1,
-				       98, 26, ID_PRESET_DELETE);
-	y += 44;
+	/* Presets */
+	UI.create_page = PAGE_PRESETS;
+	A.preset_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP, 240, 104, 340, 300,
+				      ID_PRESET_COMBO);
+	make_button(TR("Speichern", "Save"), 592, 103, 120, 28, ID_PRESET_SAVE);
+	A.preset_delete = make_button(TR("Löschen", "Delete"), 720, 103, 120, 28, ID_PRESET_DELETE);
+	make_note(TR("Preset wählen oder einen neuen Namen eintippen und speichern. Mitgeliefert: Standard, Natürlich, Warm, Klar, Podcast.",
+		     "Pick a preset, or type a new name and save. Built in: Standard, Natural, Warm, Clear, Podcast."),
+		  240, 146, 720, 36, FALSE);
 
-	make_control(L"BUTTON", TR("Vorher / Nachher anhören", "Before / after test"), BS_GROUPBOX, left - 4, y, width + 8, 84, -1);
-	y += 22;
-	A.test_record = make_control(L"BUTTON", TR("5 s aufnehmen", "Record 5 s"), BS_PUSHBUTTON | WS_TABSTOP, left + 10, y,
-				     118, 26, ID_TEST_RECORD);
-	A.test_original = make_control(L"BUTTON", TR("Original", "Original"), BS_PUSHBUTTON | WS_TABSTOP, left + 134, y, 96, 26,
-				       ID_TEST_ORIGINAL);
-	A.test_filtered = make_control(L"BUTTON", TR("Gefiltert", "Filtered"), BS_PUSHBUTTON | WS_TABSTOP, left + 236, y, 96,
-				       26, ID_TEST_FILTERED);
-	A.test_stop = make_control(L"BUTTON", L"Stop", BS_PUSHBUTTON | WS_TABSTOP, left + 338, y, 104, 26, ID_TEST_STOP);
-	y += 30;
-	A.test_label = make_label(TR("Aufnehmen, dann vergleichen (über den Standard-Lautsprecher).",
-				     "Record, then compare (plays on the default speakers)."),
-				  left + 10, y + 2, width - 20, 18);
-	y += 38;
-
-	make_label(TR("Design:", "Theme:"), left, y + 4, 60, 18);
-	A.theme_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, left + 64, y, 200, 120, ID_THEME);
-	y += 32;
-	A.autostart_check = make_control(L"BUTTON", TR("Mit Windows starten (im Hintergrund)", "Start with Windows (in the background)"),
-					 BS_AUTOCHECKBOX | WS_TABSTOP, left, y, width, 20, ID_AUTOSTART);
-	y += 26;
-	A.auto_update_check = make_control(L"BUTTON", TR("Automatisch nach Updates suchen", "Check for updates automatically"),
-					   BS_AUTOCHECKBOX | WS_TABSTOP, left, y, width, 20, ID_AUTO_UPDATE);
-	y += 26;
-	A.deck_check = make_control(L"BUTTON", TR("Stream-Deck-Plugin automatisch installieren und aktuell halten",
-						  "Install the Stream Deck plugin and keep it up to date"),
-				    BS_AUTOCHECKBOX | WS_TABSTOP, left, y, width, 20, ID_DECK_AUTO);
-	y += 28;
-
+	/* Settings */
+	UI.create_page = PAGE_SETTINGS;
+	make_label(TR("Design", "Theme"), 240, 106, 80, 18);
+	A.theme_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 330, 102, 220, 120, ID_THEME);
+	A.autostart_check = make_switch(TR("Mit Windows starten (im Hintergrund)", "Start with Windows (in the background)"), 240, 146, 700, ID_AUTOSTART);
+	A.auto_update_check = make_switch(TR("Automatisch nach Updates suchen", "Check for updates automatically"), 240, 180, 700, ID_AUTO_UPDATE);
+	A.deck_check = make_switch(TR("Stream-Deck-Plugin automatisch installieren und aktuell halten",
+				      "Install the Stream Deck plugin and keep it up to date"), 240, 214, 700, ID_DECK_AUTO);
 	WCHAR version_text[64];
 	swprintf_s(version_text, 64, L"EasyNoise %ls", EN_VERSION_WSTRING);
-	A.version_label = make_label(version_text, left, y + 5, 240, 18);
-	A.update_button = make_control(L"BUTTON", TR("Nach Updates suchen", "Check for updates"), BS_PUSHBUTTON | WS_TABSTOP,
-				       left + 250, y, width - 250, 26, ID_UPDATE_BUTTON);
-	y += 38;
+	A.version_label = make_label(version_text, 240, 360, 400, 18);
+	A.update_button = make_button(TR("Nach Updates suchen", "Check for updates"), 700, 354, 260, 30, ID_UPDATE_BUTTON);
 
-	A_content_height = y > left_bottom ? y : left_bottom;
+	UI.create_page = PAGE_ALL;
+	A_content_height = WINDOW_H;
 
 	SendMessageW(A.meter_in, PBM_SETRANGE32, 0, 100);
 	SendMessageW(A.meter_out, PBM_SETRANGE32, 0, 100);
-
 	SendMessageW(A.hotkey_mode_combo, CB_ADDSTRING, 0, (LPARAM)TR("Aus", "Off"));
 	SendMessageW(A.hotkey_mode_combo, CB_ADDSTRING, 0, (LPARAM)TR("Stumm an/aus", "Toggle mute"));
 	SendMessageW(A.hotkey_mode_combo, CB_ADDSTRING, 0, (LPARAM)TR("Push-to-Talk (gedrückt halten)", "Push-to-talk (hold)"));
@@ -1447,18 +1946,9 @@ static void create_controls(void)
 		for (int i = 0; i < EN_VFX_EFFECT_COUNT; i++)
 			SendMessageW(A.vfx_combo, CB_ADDSTRING, 0, (LPARAM)(g_german ? de[i] : en[i]));
 	}
-
-	/* Font */
-	NONCLIENTMETRICSW ncm;
-	memset(&ncm, 0, sizeof(ncm));
-	ncm.cbSize = sizeof(ncm);
-	if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
-		A.font = CreateFontIndirectW(&ncm.lfMessageFont);
-	if (A.font) {
-		for (HWND child = GetWindow(A.hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
-			SendMessageW(child, WM_SETFONT, (WPARAM)A.font, TRUE);
-	}
+	UI.parent = NULL;
 }
+
 
 static void show_test_state(void);
 static void fill_preset_combo(void);
@@ -1468,20 +1958,20 @@ static void load_controls(void)
 {
 	const struct sound *snd = &A.cfg.snd;
 	SendMessageW(A.enabled_check, BM_SETCHECK, snd->enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(A.atten_slider, TBM_SETPOS, TRUE, snd->atten);
+	slider_set(A.atten_slider, snd->atten);
 	show_atten_text();
 	SendMessageW(A.post_check, BM_SETCHECK, snd->post_filter ? BST_CHECKED : BST_UNCHECKED, 0);
 	SendMessageW(A.eq_check, BM_SETCHECK, snd->eq_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
 	SendMessageW(A.low_cut_check, BM_SETCHECK, snd->eq_low_cut ? BST_CHECKED : BST_UNCHECKED, 0);
 	for (int i = 0; i < 4; i++) {
-		SendMessageW(A.eq_slider[i], TBM_SETPOS, TRUE, *eq_value_ptr(i));
+		slider_set(A.eq_slider[i], *eq_value_ptr(i));
 		show_eq_text(i);
 	}
 	SendMessageW(A.gate_check, BM_SETCHECK, snd->gate ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(A.gate_slider, TBM_SETPOS, TRUE, snd->gate_db);
+	slider_set(A.gate_slider, snd->gate_db);
 	SendMessageW(A.comp_check, BM_SETCHECK, snd->comp ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(A.comp_slider, TBM_SETPOS, TRUE, snd->comp_strength);
-	SendMessageW(A.makeup_slider, TBM_SETPOS, TRUE, snd->comp_makeup);
+	slider_set(A.comp_slider, snd->comp_strength);
+	slider_set(A.makeup_slider, snd->comp_makeup);
 	SendMessageW(A.limiter_check, BM_SETCHECK, snd->limiter ? BST_CHECKED : BST_UNCHECKED, 0);
 	show_dyn_text();
 
@@ -1761,7 +2251,7 @@ static BOOL effective_muted(void)
 static void update_mute(void)
 {
 	BOOL m = effective_muted();
-	SendMessageW(A.mute_button, BM_SETCHECK, A.muted ? BST_CHECKED : BST_UNCHECKED, 0);
+	ui_refresh();
 	if (m == A.sent_muted)
 		return;
 	A.sent_muted = m;
@@ -2162,6 +2652,14 @@ static void on_tick(void)
 		SendMessageW(A.meter_in, PBM_SETPOS, (WPARAM)level_to_percent(A.shown_in), 0);
 		SendMessageW(A.meter_out, PBM_SETPOS, (WPARAM)level_to_percent(A.shown_out), 0);
 	}
+	if (UI.mini && IsWindowVisible(UI.mini)) {
+		static int header_tick;
+		SendMessageW(UI.mini_meter, PBM_SETPOS, (WPARAM)level_to_percent(A.shown_out), 0);
+		if (++header_tick % 10 == 0) {
+			RECT hr = {0, 0, S(MINI_W), S(48)};
+			InvalidateRect(UI.mini, &hr, FALSE);
+		}
+	}
 
 	/* Engine state */
 	if (A.engine) {
@@ -2340,7 +2838,7 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 	case ID_MUTE:
 	case ID_TRAY_MUTE:
 		if (id == ID_TRAY_MUTE || code == BN_CLICKED)
-			set_muted(id == ID_TRAY_MUTE ? !A.muted : SendMessageW(A.mute_button, BM_GETCHECK, 0, 0) == BST_CHECKED);
+			set_muted(!A.muted);
 		break;
 	case ID_HOTKEY_MODE:
 		if (code == CBN_SELCHANGE) {
@@ -2427,13 +2925,28 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 		A.quitting = TRUE;
 		DestroyWindow(A.hwnd);
 		break;
+	case ID_MUTE_BIG:
+		set_muted(!A.muted);
+		break;
+	case ID_PITCH_MINUS:
+	case ID_PITCH_PLUS:
+		pitch_step(id == ID_PITCH_PLUS ? 1 : -1);
+		break;
 	default:
-		if (id >= ID_TRAY_PRESET && id < ID_TRAY_PRESET + g_tray_preset_count)
+		if (id > ID_NAV && id < ID_NAV + PAGE_COUNT) {
+			show_page(id - ID_NAV);
+		} else if (id >= ID_TILE && id < ID_TILE + 4) {
+			static const int cmds[4] = {ID_TRAY_TOGGLE, ID_TRAY_EQ, ID_TRAY_COMP, ID_TRAY_VFX};
+			on_command(MAKEWPARAM(cmds[id - ID_TILE], 0), 0);
+		} else if (id >= ID_VOICE_TILE && id < ID_VOICE_TILE + VOICE_COUNT) {
+			select_voice(id - ID_VOICE_TILE);
+		} else if (id >= ID_TRAY_PRESET && id < ID_TRAY_PRESET + g_tray_preset_count)
 			apply_preset(g_tray_presets[id - ID_TRAY_PRESET]);
 		else if (id >= ID_TRAY_VOICE - 1 && id < ID_TRAY_VOICE + VOICE_COUNT)
 			select_voice(id - ID_TRAY_VOICE);
 		break;
 	}
+	ui_refresh();
 	return 0;
 }
 
@@ -2448,24 +2961,24 @@ static void on_hscroll(LPARAM lparam)
 {
 	HWND slider = (HWND)lparam;
 	if (slider == A.atten_slider) {
-		A.cfg.snd.atten = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), ATTEN_MIN, ATTEN_MAX);
+		A.cfg.snd.atten = clamp_int(slider_pos(slider), ATTEN_MIN, ATTEN_MAX);
 		show_atten_text();
 	} else if (slider == A.vfx_slider) {
-		A.cfg.vfx_pitch = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), -EN_VFX_PITCH_RANGE, EN_VFX_PITCH_RANGE);
+		A.cfg.vfx_pitch = clamp_int(slider_pos(slider), -EN_VFX_PITCH_RANGE, EN_VFX_PITCH_RANGE);
 		show_vfx_state();
 	} else if (slider == A.gate_slider) {
-		A.cfg.snd.gate_db = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), GATE_MIN, GATE_MAX);
+		A.cfg.snd.gate_db = clamp_int(slider_pos(slider), GATE_MIN, GATE_MAX);
 		show_dyn_text();
 	} else if (slider == A.comp_slider) {
-		A.cfg.snd.comp_strength = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), COMP_MIN, COMP_MAX);
+		A.cfg.snd.comp_strength = clamp_int(slider_pos(slider), COMP_MIN, COMP_MAX);
 		show_dyn_text();
 	} else if (slider == A.makeup_slider) {
-		A.cfg.snd.comp_makeup = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), 0, MAKEUP_MAX);
+		A.cfg.snd.comp_makeup = clamp_int(slider_pos(slider), 0, MAKEUP_MAX);
 		show_dyn_text();
 	} else {
 		for (int i = 0; i < 4; i++) {
 			if (slider == A.eq_slider[i]) {
-				*eq_value_ptr(i) = clamp_int((int)SendMessageW(slider, TBM_GETPOS, 0, 0), -EQ_RANGE, EQ_RANGE);
+				*eq_value_ptr(i) = clamp_int(slider_pos(slider), -EQ_RANGE, EQ_RANGE);
 				show_eq_text(i);
 			}
 		}
@@ -2590,6 +3103,7 @@ static void tray_balloon(const WCHAR *title, const WCHAR *text)
 
 static void show_version_state(void)
 {
+	InvalidateRect(A.hwnd, NULL, FALSE); /* sidebar */
 	WCHAR text[160];
 	if (A.has_available)
 		swprintf_s(text, 160, TR("EasyNoise %ls  -  Update %d.%d.%d verfügbar", "EasyNoise %ls  -  update %d.%d.%d available"),
@@ -2784,6 +3298,216 @@ static void on_update_downloaded(struct download_job *job)
 	free(job);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Mini window at the tray                                                   */
+/* ------------------------------------------------------------------------- */
+
+
+static void fill_mini_presets(void);
+
+static void create_mini_controls(void)
+{
+	UI.parent = UI.mini;
+	UI.create_page = PAGE_ALL;
+	UI.mini_meter = make_control(PROGRESS_CLASSW, L"", PBS_SMOOTH, 16, 56, 308, 8, -1);
+	SendMessageW(UI.mini_meter, PBM_SETRANGE32, 0, 100);
+	UI.mini_mute = make_button(TR("Stummschalten", "Mute"), 16, 76, 308, 52, ID_MINI_MUTE);
+	set_kind(UI.mini_mute, KIND_BIGMUTE, 0);
+	for (int i = 0; i < 4; i++) {
+		UI.mini_tiles[i] = make_button(L"", 16 + (i % 2) * 158, 140 + (i / 2) * 60, 150, 52, ID_MINI_TILE + i);
+		set_kind(UI.mini_tiles[i], KIND_TILE, i);
+	}
+	for (int i = 0; i <= VOICE_COUNT && i < 12; i++) {
+		const WCHAR *name = i == 0 ? TR("Normal", "Normal") : (g_german ? g_voices[i - 1].de : g_voices[i - 1].en);
+		UI.mini_chips[i] = make_button(name, 16 + (i % 4) * 78, 290 + (i / 4) * 36, 72, 30, ID_MINI_CHIP + i);
+		set_kind(UI.mini_chips[i], KIND_CHIP, i);
+	}
+	UI.mini_preset = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 80, 400, 244, 300, ID_MINI_PRESET);
+	make_button(TR("Großes Fenster", "Open window"), 16, 436, 150, 28, ID_MINI_OPEN);
+	make_button(TR("Beenden", "Exit"), 174, 436, 150, 28, ID_MINI_EXIT);
+	UI.parent = NULL;
+}
+
+static void paint_mini(HDC dc, const RECT *client)
+{
+	fill_round(dc, client, UI.p.card, UI.p.border, S(2));
+	DrawIconEx(dc, S(16), S(16), A.icon_small, S(20), S(20), 0, NULL, DI_NORMAL);
+	RECT name = {S(44), S(12), S(200), S(40)};
+	draw_text(dc, UI.bold, UI.p.text, L"EasyNoise", name, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+	const BOOL running = A.engine && en_engine_state(A.engine) == EN_ENGINE_RUNNING;
+	RECT st = {S(180), S(12), S(324), S(40)};
+	draw_text(dc, UI.small, A.sent_muted ? UI.p.mute : (running ? UI.p.meter : UI.p.dim),
+		  A.sent_muted ? TR("● Stumm", "● Muted") : (running ? TR("● Läuft", "● Running") : TR("○ Wartet", "○ Waiting")), st,
+		  DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+	RECT vl = {S(16), S(266), S(324), S(286)};
+	draw_text(dc, UI.small, UI.p.dim, TR("Stimme", "Voice"), vl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+	RECT pl = {S(16), S(400), S(80), S(426)};
+	draw_text(dc, UI.small, UI.p.dim, L"Preset", pl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+}
+
+static void hide_mini(void)
+{
+	if (UI.mini && IsWindowVisible(UI.mini)) {
+		ShowWindow(UI.mini, SW_HIDE);
+		UI.mini_hidden_at = GetTickCount64();
+	}
+}
+
+static void show_mini(void)
+{
+	if (!UI.mini)
+		return;
+	if (IsWindowVisible(UI.mini)) {
+		hide_mini();
+		return;
+	}
+	/* The click that closed it (by taking the focus) must not reopen it. */
+	if (GetTickCount64() - UI.mini_hidden_at < 300)
+		return;
+	fill_mini_presets();
+	const int w = S(MINI_W), h = S(MINI_H);
+	RECT icon = {0};
+	NOTIFYICONIDENTIFIER nii;
+	memset(&nii, 0, sizeof(nii));
+	nii.cbSize = sizeof(nii);
+	nii.hWnd = A.hwnd;
+	nii.uID = TRAY_ID;
+	POINT anchor;
+	if (SUCCEEDED(Shell_NotifyIconGetRect(&nii, &icon))) {
+		anchor.x = (icon.left + icon.right) / 2;
+		anchor.y = icon.top;
+	} else {
+		GetCursorPos(&anchor);
+	}
+	MONITORINFO mi;
+	mi.cbSize = sizeof(mi);
+	GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &mi);
+	const RECT work = mi.rcWork;
+	int x = anchor.x - w / 2, y = work.bottom - h - S(12);
+	if (anchor.y < work.top + (work.bottom - work.top) / 2) /* taskbar at the top */
+		y = work.top + S(12);
+	if (x + w > work.right - S(12))
+		x = work.right - S(12) - w;
+	if (x < work.left + S(12))
+		x = work.left + S(12);
+	SetWindowPos(UI.mini, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
+	SendMessageW(UI.mini_meter, PBM_SETPOS, 0, 0);
+	ui_refresh();
+	SetForegroundWindow(UI.mini);
+}
+
+static void fill_mini_presets(void)
+{
+	static WCHAR names[MAX_PRESETS][64];
+	int n = preset_names(names, MAX_PRESETS);
+	SendMessageW(UI.mini_preset, CB_RESETCONTENT, 0, 0);
+	int sel = -1;
+	for (int i = 0; i < n; i++) {
+		SendMessageW(UI.mini_preset, CB_ADDSTRING, 0, (LPARAM)names[i]);
+		if (_wcsicmp(names[i], A.cfg.preset) == 0)
+			sel = i;
+	}
+	SendMessageW(UI.mini_preset, CB_SETCURSEL, (WPARAM)sel, 0);
+}
+
+static void select_voice(int i);
+static void set_muted(BOOL m);
+static void apply_preset(const WCHAR *name);
+
+static LRESULT CALLBACK mini_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	switch (message) {
+	case WM_ACTIVATE:
+		if (LOWORD(wparam) == WA_INACTIVE)
+			hide_mini();
+		return 0;
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC dc = BeginPaint(hwnd, &ps);
+		RECT rc;
+		GetClientRect(hwnd, &rc);
+		paint_mini(dc, &rc);
+		EndPaint(hwnd, &ps);
+		return 0;
+	}
+	case WM_CTLCOLORSTATIC:
+	case WM_CTLCOLORBTN:
+	case WM_CTLCOLOREDIT:
+	case WM_CTLCOLORLISTBOX: {
+		LRESULT r = theme_ctlcolor(message, (HDC)wparam, (HWND)lparam);
+		if (r)
+			return r;
+		break;
+	}
+	case WM_NOTIFY:
+		if (((NMHDR *)lparam)->code == NM_CUSTOMDRAW)
+			return theme_custom_draw((NMHDR *)lparam);
+		break;
+	case WM_KEYDOWN:
+		if (wparam == VK_ESCAPE)
+			hide_mini();
+		return 0;
+	case WM_COMMAND: {
+		const int id = LOWORD(wparam), code = HIWORD(wparam);
+		if (id == ID_MINI_MUTE) {
+			set_muted(!A.muted);
+		} else if (id >= ID_MINI_TILE && id < ID_MINI_TILE + 4) {
+			static const int cmds[4] = {ID_TRAY_TOGGLE, ID_TRAY_EQ, ID_TRAY_COMP, ID_TRAY_VFX};
+			on_command(MAKEWPARAM(cmds[id - ID_MINI_TILE], 0), 0);
+		} else if (id >= ID_MINI_CHIP && id < ID_MINI_CHIP + 12) {
+			const int i = id - ID_MINI_CHIP;
+			if (i == 0) {
+				if (A.cfg.vfx_enabled)
+					on_command(MAKEWPARAM(ID_TRAY_VFX, 0), 0);
+			} else {
+				select_voice(i - 1);
+			}
+		} else if (id == ID_MINI_PRESET && code == CBN_SELCHANGE) {
+			int sel = (int)SendMessageW(UI.mini_preset, CB_GETCURSEL, 0, 0);
+			WCHAR name[64] = L"";
+			if (sel >= 0 && SendMessageW(UI.mini_preset, CB_GETLBTEXTLEN, (WPARAM)sel, 0) < 64)
+				SendMessageW(UI.mini_preset, CB_GETLBTEXT, (WPARAM)sel, (LPARAM)name);
+			if (name[0])
+				apply_preset(name);
+		} else if (id == ID_MINI_OPEN) {
+			hide_mini();
+			show_window();
+		} else if (id == ID_MINI_EXIT) {
+			hide_mini();
+			PostMessageW(A.hwnd, WM_COMMAND, MAKEWPARAM(ID_TRAY_EXIT, 0), 0);
+		}
+		ui_refresh();
+		return 0;
+	}
+	default:
+		break;
+	}
+	return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+static void create_mini(void)
+{
+	WNDCLASSEXW wc;
+	memset(&wc, 0, sizeof(wc));
+	wc.cbSize = sizeof(wc);
+	wc.lpfnWndProc = mini_proc;
+	wc.hInstance = A.instance;
+	wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+	wc.lpszClassName = MINI_CLASS;
+	if (!RegisterClassExW(&wc))
+		return;
+	UI.mini = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, MINI_CLASS, L"EasyNoise", WS_POPUP | WS_CLIPCHILDREN, 0, 0,
+				  S(MINI_W), S(MINI_H), A.hwnd, NULL, A.instance, NULL);
+	if (!UI.mini)
+		return;
+	/* Rounded corners and a shadow on Windows 11 (33 = corner preference). */
+	int round = 2;
+	DwmSetWindowAttribute(UI.mini, 33, &round, sizeof(round));
+	create_mini_controls();
+}
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	if (message == A.taskbar_created && A.taskbar_created != 0) {
@@ -2806,19 +3530,29 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 			return r;
 		break;
 	}
-	case WM_ERASEBKGND: {
-		RECT rc;
-		GetClientRect(hwnd, &rc);
-		FillRect((HDC)wparam, &rc, T.bg ? T.bg : GetSysColorBrush(COLOR_BTNFACE));
+	case WM_ERASEBKGND:
 		return 1;
-	}
 	case WM_PAINT: {
+		/* drawn off-screen first: no flicker */
 		PAINTSTRUCT ps;
 		HDC dc = BeginPaint(hwnd, &ps);
-		theme_paint(dc);
+		RECT rc;
+		GetClientRect(hwnd, &rc);
+		HDC mem = CreateCompatibleDC(dc);
+		HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+		HBITMAP old = (HBITMAP)SelectObject(mem, bmp);
+		paint_main(mem, &rc);
+		BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+		SelectObject(mem, old);
+		DeleteObject(bmp);
+		DeleteDC(mem);
 		EndPaint(hwnd, &ps);
 		return 0;
 	}
+	case WM_VSCROLL:
+		on_hscroll(lparam);
+		ui_refresh();
+		return 0;
 	case WM_NOTIFY:
 		if (((NMHDR *)lparam)->code == NM_CUSTOMDRAW)
 			return theme_custom_draw((NMHDR *)lparam);
@@ -2829,6 +3563,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 		break;
 	case WM_HSCROLL:
 		on_hscroll(lparam);
+		ui_refresh();
 		return 0;
 	case WM_TIMER:
 		if (wparam == TIMER_TICK) {
@@ -2892,8 +3627,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 		if (LOWORD(lparam) == 0x405) { /* NIN_BALLOONUSERCLICK */
 			show_window();
 			offer_update();
-		} else if (LOWORD(lparam) == WM_LBUTTONDBLCLK || LOWORD(lparam) == WM_LBUTTONUP)
+		} else if (LOWORD(lparam) == WM_LBUTTONUP) {
+			show_mini();
+		} else if (LOWORD(lparam) == WM_LBUTTONDBLCLK) {
+			hide_mini();
 			show_window();
+		}
 		else if (LOWORD(lparam) == WM_RBUTTONUP || LOWORD(lparam) == WM_CONTEXTMENU)
 			tray_menu();
 		return 0;
@@ -3013,6 +3752,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 			}
 			if (wcscmp(argv[i], L"--tray") == 0)
 				tray_start = TRUE;
+			else if (wcsncmp(argv[i], L"--page=", 7) == 0)
+				A.start_page = _wtoi(argv[i] + 7);
+			else if (wcscmp(argv[i], L"--mini") == 0)
+				A.start_mini = TRUE;
 			else if (wcscmp(argv[i], L"--updated") == 0)
 				A.updated_start = TRUE;
 			else if (wcsncmp(argv[i], L"--rolledback=", 13) == 0)
@@ -3109,8 +3852,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 		return 1;
 	}
 
-	const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-	RECT rect = {0, 0, S(960), S(620)};
+	const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+	RECT rect = {0, 0, S(WINDOW_W), S(WINDOW_H)};
 	AdjustWindowRect(&rect, style, FALSE);
 	const int win_w = rect.right - rect.left;
 	const int win_h = rect.bottom - rect.top;
@@ -3125,10 +3868,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 		return 1;
 	}
 
+	ui_fonts();
 	create_controls();
+	create_mini();
 	{
 		/* Fit the window to the controls. */
-		RECT fit = {0, 0, S(960), S(A_content_height)};
+		RECT fit = {0, 0, S(WINDOW_W), S(A_content_height)};
 		AdjustWindowRect(&fit, style, FALSE);
 		const int fw = fit.right - fit.left, fh = fit.bottom - fit.top;
 		const int fx = (GetSystemMetrics(SM_CXSCREEN) - fw) / 2, fy = (GetSystemMetrics(SM_CYSCREEN) - fh) / 2;
@@ -3137,6 +3882,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 	refresh_devices();
 	load_controls();
 	theme_apply();
+	show_page(A.start_page);
 	hotkey_apply();
 	register_path();
 	/* Autostart check/migration and the Stream Deck plugin, in the
@@ -3150,6 +3896,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 		ShowWindow(hwnd, show);
 		UpdateWindow(hwnd);
 	}
+	if (A.start_mini)
+		show_mini();
 
 	if (A.updated_start) {
 		WCHAR text[120];
