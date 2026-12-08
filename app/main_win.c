@@ -792,7 +792,7 @@ static struct {
 	BOOL dark;
 	struct palette p;
 	HBRUSH bg, side, card;
-	HFONT ui, bold, small, h1, icons;
+	HFONT ui, bold, tiny, h1, icons;  /* "small" is a macro in the Windows headers */
 	int page;
 	int create_page; /* page of the controls being created */
 	HWND parent;     /* parent of the controls being created */
@@ -884,7 +884,7 @@ static HWND make_label(const WCHAR *text, int x, int y, int w, int h)
 static HWND make_note(const WCHAR *text, int x, int y, int w, int h, BOOL center)
 {
 	HWND c = make_control(L"STATIC", text, (center ? SS_CENTER : SS_LEFT) | SS_NOPREFIX, x, y, w, h, -1);
-	SendMessageW(c, WM_SETFONT, (WPARAM)UI.small, FALSE);
+	SendMessageW(c, WM_SETFONT, (WPARAM)UI.tiny, FALSE);
 	SetPropW(c, L"EN.note", (HANDLE)1);
 	return c;
 }
@@ -1001,7 +1001,7 @@ static void ui_fonts(void)
 	const WCHAR *display = font_exists(L"Segoe UI Variable Display") ? L"Segoe UI Variable Display" : L"Segoe UI";
 	UI.ui = make_font(13, FW_NORMAL, face);
 	UI.bold = make_font(13, FW_SEMIBOLD, face);
-	UI.small = make_font(11, FW_NORMAL, face);
+	UI.tiny = make_font(11, FW_NORMAL, face);
 	UI.h1 = make_font(21, FW_BOLD, display);
 	UI.icons = make_font(16, FW_NORMAL, font_exists(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets");
 	A.font = UI.ui;
@@ -1408,10 +1408,10 @@ static LRESULT theme_custom_draw(NMHDR *hdr)
 		draw_switch(dc, r.right - S(50), r.top + S(21), on, TRUE, color);
 		if (r.bottom - r.top > S(70)) {
 			RECT dr = {r.left + S(14), r.top + S(38), r.right - S(12), r.bottom - S(8)};
-			draw_text(dc, UI.small, UI.p.dim, detail, dr, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+			draw_text(dc, UI.tiny, UI.p.dim, detail, dr, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
 		} else {
 			RECT dr = {r.left + S(14), r.top + S(30), r.right - S(12), r.bottom - S(4)};
-			draw_text(dc, UI.small, UI.p.dim, on ? TR("An", "On") : TR("Aus", "Off"), dr, DT_LEFT | DT_SINGLELINE);
+			draw_text(dc, UI.tiny, UI.p.dim, on ? TR("An", "On") : TR("Aus", "Off"), dr, DT_LEFT | DT_SINGLELINE);
 		}
 	} else if (kind == KIND_VOICE) {
 		const BOOL on = active_voice() == idx;
@@ -1425,7 +1425,7 @@ static LRESULT theme_custom_draw(NMHDR *hdr)
 	} else if (kind == KIND_CHIP) {
 		const BOOL on = idx == 0 ? !A.cfg.vfx_enabled : active_voice() == idx - 1;
 		fill_round(dc, &r, on ? UI.p.voice_soft : (hot ? UI.p.ctl_hot : UI.p.ctl), on ? UI.p.voice : UI.p.frame, S(8));
-		draw_text(dc, UI.small, on ? UI.p.voice_text : UI.p.text, text, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+		draw_text(dc, UI.tiny, on ? UI.p.voice_text : UI.p.text, text, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	} else if (kind == KIND_BIGMUTE) {
 		const BOOL on = A.muted;
 		fill_round(dc, &r, on ? UI.p.mute : (pressed ? UI.p.ctl_down : (hot ? UI.p.ctl_hot : UI.p.mute_soft)),
@@ -1485,7 +1485,7 @@ static void paint_main(HDC dc, const RECT *client)
 	else
 		swprintf_s(ver, 96, L"Version %ls", EN_VERSION_WSTRING);
 	RECT vr = {S(20), client->bottom - S(34), S(196), client->bottom - S(12)};
-	draw_text(dc, UI.small, A.has_available ? UI.p.accent : UI.p.dim, ver, vr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+	draw_text(dc, UI.tiny, A.has_available ? UI.p.accent : UI.p.dim, ver, vr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
 	RECT title = {S(224), S(14), S(760), S(48)};
 	draw_text(dc, UI.h1, UI.p.text, g_german ? g_pages[UI.page].de : g_pages[UI.page].en, title,
@@ -3336,13 +3336,13 @@ static void paint_mini(HDC dc, const RECT *client)
 	draw_text(dc, UI.bold, UI.p.text, L"EasyNoise", name, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 	const BOOL running = A.engine && en_engine_state(A.engine) == EN_ENGINE_RUNNING;
 	RECT st = {S(180), S(12), S(324), S(40)};
-	draw_text(dc, UI.small, A.sent_muted ? UI.p.mute : (running ? UI.p.meter : UI.p.dim),
+	draw_text(dc, UI.tiny, A.sent_muted ? UI.p.mute : (running ? UI.p.meter : UI.p.dim),
 		  A.sent_muted ? TR("● Stumm", "● Muted") : (running ? TR("● Läuft", "● Running") : TR("○ Wartet", "○ Waiting")), st,
 		  DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 	RECT vl = {S(16), S(266), S(324), S(286)};
-	draw_text(dc, UI.small, UI.p.dim, TR("Stimme", "Voice"), vl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+	draw_text(dc, UI.tiny, UI.p.dim, TR("Stimme", "Voice"), vl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 	RECT pl = {S(16), S(400), S(80), S(426)};
-	draw_text(dc, UI.small, UI.p.dim, L"Preset", pl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+	draw_text(dc, UI.tiny, UI.p.dim, L"Preset", pl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 static void hide_mini(void)
