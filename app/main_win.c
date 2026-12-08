@@ -1517,12 +1517,17 @@ static void show_page(int page)
 	if (page <= PAGE_ALL || page >= PAGE_COUNT)
 		page = PAGE_OVERVIEW;
 	UI.page = page;
-	SendMessageW(A.hwnd, WM_SETREDRAW, FALSE, 0);
+	/* WM_SETREDRAW TRUE also makes a window visible: only use it on one
+	 * that is (a tray start keeps the window hidden). */
+	const BOOL visible = IsWindowVisible(A.hwnd);
+	if (visible)
+		SendMessageW(A.hwnd, WM_SETREDRAW, FALSE, 0);
 	for (HWND c = GetWindow(A.hwnd, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
 		const int p = (int)(INT_PTR)GetPropW(c, L"EN.page");
 		ShowWindow(c, p == PAGE_ALL || p == page ? SW_SHOWNA : SW_HIDE);
 	}
-	SendMessageW(A.hwnd, WM_SETREDRAW, TRUE, 0);
+	if (visible)
+		SendMessageW(A.hwnd, WM_SETREDRAW, TRUE, 0);
 	RedrawWindow(A.hwnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
