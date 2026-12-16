@@ -532,6 +532,105 @@ static void test_mute_record_render(void)
 	}
 }
 
+static void test_monitor_and_latency(void)
+{
+	/* The monitor gets the same audio as the output, independently. */
+	{
+		en_core_t *core = en_core_create();
+		const size_t total = 48000;
+		float *in = malloc(total * sizeof(float));
+		float *out = calloc(total, sizeof(float));
+		float *mon = calloc(total, sizeof(float));
+		for (size_t n = 0; n < total; n++)
+			in[n] = tone(n + 1, 300.0);
+		float probe[480];
+		CHECK(en_core_monitor_pull(core, probe, 480) == 0, "monitor off: nothing");
+		CHECK(probe[0] == 0.0f && probe[479] == 0.0f, "monitor off: silence");
+		en_core_set_monitor(core, true);
+		size_t pushed = 0, pulled = 0;
+		while (pulled < total) {
+			while (pushed < pulled + 2400 && pushed < total) {
+				en_core_push(core, in + pushed, 480);
+				pushed += 480;
+			}
+			en_core_pull(core, out + pulled, 480);
+			en_core_monitor_pull(core, mon + pulled, 480);
+			pulled += 480;
+		}
+		float diff = 0.0f, level = 0.0f;
+		for (size_t n = 0; n < total; n++) {
+			diff = fmaxf(diff, fabsf(out[n] - mon[n]));
+			level = fmaxf(level, fabsf(mon[n]));
+		}
+		CHECK(level > 0.4f, "monitor carries the audio: %f", level);
+		CHECK(diff < 1e-6f, "monitor equals the output: %g", diff);
+
+		/* A monitor that stops reading does not disturb the output. */
+		float tail[480];
+		for (int k = 0; k < 400; k++) {
+			en_core_push(core, in + (k % 90) * 480, 480);
+			en_core_pull(core, tail, 480);
+		}
+		struct en_core_stats st;
+		en_core_get_stats(core, &st);
+		CHECK(st.overruns == 0, "output unaffected by a stalled monitor (%llu overruns)", (unsigned long long)st.overruns);
+		en_core_set_monitor(core, false);
+		CHECK(en_core_monitor_pull(core, probe, 480) == 0, "monitor off again");
+		free(in);
+		free(out);
+		free(mon);
+		en_core_free(core);
+	}
+
+	/* Low latency: a smaller buffer, and the reported latency shrinks. */
+	{
+		size_t latency[2], buffered[2];
+		for (int low = 0; low < 2; low++) {
+			en_core_t *core = en_core_create();
+			en_core_set_low_latency(core, low != 0);
+			float buf[480];
+			for (size_t n = 0; n < 480; n++)
+				buf[n] = tone(n + 1, 200.0);
+			/* Output asks in steps of 480, input comes the same way. */
+			for (int k = 0; k < 8; k++)
+				en_core_push(core, buf, 480);
+			for (int k = 0; k < 300; k++) {
+				en_core_push(core, buf, 480);
+				en_core_pull(core, buf, 480);
+			}
+			struct en_core_stats st;
+			en_core_get_stats(core, &st);
+			latency[low] = st.latency;
+			buffered[low] = st.buffered;
+			CHECK(st.underruns == 0, "no underruns (low %d)", low);
+			en_core_free(core);
+		}
+		CHECK(buffered[1] <= 480 * 3, "low latency buffer %zu", buffered[1]);
+		CHECK(latency[1] < latency[0], "latency %zu -> %zu", latency[0], latency[1]);
+
+		/* Switching while running drops to the lower level at once. */
+		en_core_t *core = en_core_create();
+		float buf[480] = {0};
+		for (int k = 0; k < 12; k++)
+			en_core_push(core, buf, 480);
+		for (int k = 0; k < 200; k++) {
+			en_core_push(core, buf, 480);
+			en_core_pull(core, buf, 480);
+		}
+		en_core_set_low_latency(core, true);
+		struct en_core_stats st;
+		en_core_get_stats(core, &st);
+		CHECK(st.buffered <= 480 * 2, "dropped to the low level: %zu", st.buffered);
+		for (int k = 0; k < 200; k++) {
+			en_core_push(core, buf, 480);
+			en_core_pull(core, buf, 480);
+		}
+		en_core_get_stats(core, &st);
+		CHECK(st.underruns == 0, "keeps running after the switch");
+		en_core_free(core);
+	}
+}
+
 int main(void)
 {
 	test_basic();
@@ -543,6 +642,7 @@ int main(void)
 	test_params_and_eq();
 	test_engine_failure_and_bad_input();
 	test_mute_record_render();
+	test_monitor_and_latency();
 
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;

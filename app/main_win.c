@@ -132,6 +132,9 @@ enum {
 	ID_VFX_PITCH,
 	ID_VFX_EFFECT,
 	ID_THEME,
+	ID_MONITOR,
+	ID_MONITOR_COMBO,
+	ID_LOW_LATENCY,
 	ID_UPDATE_BUTTON,
 	ID_VERSION,
 	ID_STATUS,
@@ -143,6 +146,7 @@ enum {
 	ID_TRAY_EQ,
 	ID_TRAY_COMP,
 	ID_TRAY_VFX,
+	ID_TRAY_MONITOR,
 	ID_TRAY_VOICE = 400, /* + voice index; ID_TRAY_VOICE - 1 = off */
 	ID_TRAY_PRESET = 300, /* + preset index */
 };
@@ -238,6 +242,9 @@ struct settings {
 	int vfx_pitch;  /* semitones */
 	int vfx_effect; /* enum en_vfx_effect */
 	int theme;      /* 0 = like Windows, 1 = dark, 2 = light */
+	BOOL monitor;   /* listen to yourself */
+	WCHAR monitor_id[EN_DEV_ID_LEN]; /* "" = Windows' default playback device */
+	BOOL low_latency;
 };
 
 static void sound_defaults(struct sound *s)
@@ -372,6 +379,9 @@ static void settings_load(struct settings *s)
 	s->vfx_pitch = ini_read_value(L"voicefx", L"pitch", s->vfx_pitch, -EN_VFX_PITCH_RANGE, EN_VFX_PITCH_RANGE, path);
 	s->vfx_effect = ini_read_value(L"voicefx", L"effect", s->vfx_effect, 0, EN_VFX_EFFECT_COUNT - 1, path);
 	s->theme = clamp_int((int)GetPrivateProfileIntW(L"app", L"theme", s->theme, path), 0, 2);
+	s->monitor = GetPrivateProfileIntW(L"monitor", L"enabled", 0, path) != 0;
+	GetPrivateProfileStringW(L"monitor", L"device", L"", s->monitor_id, EN_DEV_ID_LEN, path);
+	s->low_latency = GetPrivateProfileIntW(L"audio", L"low_latency", 0, path) != 0;
 }
 
 static void settings_save(const struct settings *s)
@@ -393,6 +403,9 @@ static void settings_save(const struct settings *s)
 	ini_write_int(L"voicefx", L"pitch", s->vfx_pitch + 100, path);
 	ini_write_int(L"voicefx", L"effect", s->vfx_effect + 100, path);
 	ini_write_int(L"app", L"theme", s->theme, path);
+	ini_write_int(L"monitor", L"enabled", s->monitor, path);
+	WritePrivateProfileStringW(L"monitor", L"device", s->monitor_id, path);
+	ini_write_int(L"audio", L"low_latency", s->low_latency, path);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -596,6 +609,9 @@ static struct app {
 	HANDLE core_thread;
 
 	en_engine_t *engine;
+	en_monitor_t *monitor;
+	BOOL monitor_failed;
+	HWND monitor_check, monitor_combo, latency_label, low_latency_check;
 	ULONGLONG engine_failed_at;
 	enum en_engine_state last_state;
 	WCHAR engine_error[256];
@@ -743,7 +759,10 @@ static void engine_restart(void)
 
 	push_params();
 	en_log(L"starting stream (input channel setting %d)", A.cfg.input_channel);
+	en_core_set_low_latency(A.core, A.cfg.low_latency);
 	A.engine = en_engine_start(A.core, A.cfg.input_id, A.cfg.output_id, A.cfg.input_channel);
+	if (A.engine)
+		en_engine_set_low_latency(A.engine, A.cfg.low_latency);
 	if (!A.engine) {
 		set_status(TR("Audio konnte nicht gestartet werden.", "Could not start audio."));
 		A.engine_failed_at = GetTickCount64();
@@ -751,6 +770,20 @@ static void engine_restart(void)
 		return;
 	}
 	set_status(TR("Starte ...", "Starting ..."));
+}
+
+/* Starts or stops listening to yourself as the settings say. */
+static void monitor_apply(void)
+{
+	if (A.monitor) {
+		en_monitor_stop(A.monitor);
+		A.monitor = NULL;
+	}
+	A.monitor_failed = FALSE;
+	if (A.cfg.monitor && A.core) {
+		A.monitor = en_monitor_start(A.core, A.cfg.monitor_id);
+		en_log(L"monitor on (%ls)", A.cfg.monitor_id[0] ? A.cfg.monitor_id : L"default device");
+	}
 }
 
 /* ------------------------------------------------------------------------- */
@@ -822,8 +855,9 @@ static const struct card g_cards[] = {
 	{PAGE_VOICE, 224, 340, 752, 140, L"Feinabstimmung", L"Fine tuning"},
 	{PAGE_MUTE, 224, 64, 752, 210, L"Stummschalten", L"Mute"},
 	{PAGE_PRESETS, 224, 64, 752, 130, L"Presets", L"Presets"},
-	{PAGE_SETTINGS, 224, 64, 752, 236, L"Allgemein", L"General"},
-	{PAGE_SETTINGS, 224, 316, 752, 92, L"Version", L"Version"},
+	{PAGE_OVERVIEW, 224, 472, 752, 112, L"Mithören", L"Listen to yourself"},
+	{PAGE_SETTINGS, 224, 64, 752, 312, L"Allgemein", L"General"},
+	{PAGE_SETTINGS, 224, 392, 752, 92, L"Version", L"Version"},
 };
 
 static const struct {
@@ -1669,6 +1703,17 @@ static void fill_device_combos(void)
 	SendMessageW(A.in_combo, CB_SETCURSEL, (WPARAM)in_sel, 0);
 	SendMessageW(A.out_combo, CB_SETCURSEL, (WPARAM)out_sel, 0);
 
+	/* Monitor: Windows' default first, then every playback device. */
+	SendMessageW(A.monitor_combo, CB_RESETCONTENT, 0, 0);
+	SendMessageW(A.monitor_combo, CB_ADDSTRING, 0, (LPARAM)TR("Windows-Standard (Lautsprecher/Kopfhörer)", "Windows default (speakers/headphones)"));
+	int mon_sel = 0;
+	for (int i = 0; i < A.outputs.count; i++) {
+		SendMessageW(A.monitor_combo, CB_ADDSTRING, 0, (LPARAM)A.outputs.dev[i].name);
+		if (A.cfg.monitor_id[0] && wcscmp(A.cfg.monitor_id, A.outputs.dev[i].id) == 0)
+			mon_sel = i + 1;
+	}
+	SendMessageW(A.monitor_combo, CB_SETCURSEL, (WPARAM)mon_sel, 0);
+
 	A.input_channels = A.cfg.input_id[0] ? en_device_channels(A.cfg.input_id, TRUE) : 0;
 	fill_channel_combo();
 }
@@ -1829,6 +1874,14 @@ static void create_controls(void)
 	A.test_stop = make_button(L"Stop", 846, 402, 114, 28, ID_TEST_STOP);
 	A.test_label = make_note(TR("Aufnehmen, dann vergleichen (über den Standard-Lautsprecher).",
 				    "Record, then compare (plays on the default speakers)."), 516, 434, 444, 16, FALSE);
+	A.latency_label = make_control(L"STATIC", L"", SS_RIGHT | SS_NOPREFIX, 560, 76, 400, 18, -1);
+	SendMessageW(A.latency_label, WM_SETFONT, (WPARAM)UI.tiny, FALSE);
+	SetPropW(A.latency_label, L"EN.note", (HANDLE)1);
+	A.monitor_check = make_switch(TR("Mithören – live und gefiltert", "Listen – live and filtered"), 240, 508, 260, ID_MONITOR);
+	make_note(TR("Wiedergabe über", "Play on"), 520, 492, 200, 16, FALSE);
+	A.monitor_combo = make_control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 520, 508, 440, 300, ID_MONITOR_COMBO);
+	make_note(TR("Nur mit Kopfhörern – über Lautsprecher landet der Ton wieder im Mikrofon (Rückkopplung).",
+		     "Headphones only – on speakers the sound goes back into the microphone (feedback)."), 240, 548, 720, 16, FALSE);
 
 	/* Sound */
 	UI.create_page = PAGE_SOUND;
@@ -1930,10 +1983,14 @@ static void create_controls(void)
 	A.auto_update_check = make_switch(TR("Automatisch nach Updates suchen", "Check for updates automatically"), 240, 180, 700, ID_AUTO_UPDATE);
 	A.deck_check = make_switch(TR("Stream-Deck-Plugin automatisch installieren und aktuell halten",
 				      "Install the Stream Deck plugin and keep it up to date"), 240, 214, 700, ID_DECK_AUTO);
+	A.low_latency_check = make_switch(TR("Niedrige Latenz – weniger Verzögerung (bei Knacksern wieder ausschalten)",
+					     "Low latency – less delay (switch off again if it crackles)"), 240, 258, 700, ID_LOW_LATENCY);
+	make_note(TR("Die aktuelle Verzögerung und die CPU-Last stehen in der Übersicht oben rechts.",
+		     "The current delay and CPU load are shown top right on the overview."), 286, 290, 660, 16, FALSE);
 	WCHAR version_text[64];
 	swprintf_s(version_text, 64, L"EasyNoise %ls", EN_VERSION_WSTRING);
-	A.version_label = make_label(version_text, 240, 360, 400, 18);
-	A.update_button = make_button(TR("Nach Updates suchen", "Check for updates"), 700, 354, 260, 30, ID_UPDATE_BUTTON);
+	A.version_label = make_label(version_text, 240, 436, 400, 18);
+	A.update_button = make_button(TR("Nach Updates suchen", "Check for updates"), 700, 430, 260, 30, ID_UPDATE_BUTTON);
 
 	UI.create_page = PAGE_ALL;
 	A_content_height = WINDOW_H;
@@ -1994,6 +2051,8 @@ static void load_controls(void)
 	SendMessageW(A.auto_update_check, BM_SETCHECK, A.cfg.auto_update ? BST_CHECKED : BST_UNCHECKED, 0);
 	SendMessageW(A.deck_check, BM_SETCHECK, A.cfg.deck_auto ? BST_CHECKED : BST_UNCHECKED, 0);
 	SendMessageW(A.theme_combo, CB_SETCURSEL, (WPARAM)A.cfg.theme, 0);
+	SendMessageW(A.monitor_check, BM_SETCHECK, A.cfg.monitor ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.low_latency_check, BM_SETCHECK, A.cfg.low_latency ? BST_CHECKED : BST_UNCHECKED, 0);
 	enable_eq_controls();
 	enable_dyn_controls();
 	fill_preset_combo();
@@ -2605,6 +2664,7 @@ static void tray_menu(void)
 	AppendMenuW(menu, MF_STRING | (A.cfg.snd.eq_enabled ? MF_CHECKED : 0), ID_TRAY_EQ, TR("Equalizer", "Equalizer"));
 	AppendMenuW(menu, MF_STRING | (A.cfg.snd.comp ? MF_CHECKED : 0), ID_TRAY_COMP, TR("Kompressor", "Compressor"));
 	AppendMenuW(menu, MF_POPUP, (UINT_PTR)voices, TR("Stimme", "Voice"));
+	AppendMenuW(menu, MF_STRING | (A.cfg.monitor ? MF_CHECKED : 0), ID_TRAY_MONITOR, TR("Mithören", "Listen to yourself"));
 	AppendMenuW(menu, MF_POPUP, (UINT_PTR)presets, TR("Preset", "Preset"));
 	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
 	AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, TR("Beenden", "Exit"));
@@ -2668,6 +2728,46 @@ static void on_tick(void)
 			RECT hr = {0, 0, S(MINI_W), S(48)};
 			InvalidateRect(UI.mini, &hr, FALSE);
 		}
+	}
+
+	/* Delay and CPU load, once a second */
+	{
+		static ULONGLONG last_ms;
+		static ULONGLONG last_cpu;
+		ULONGLONG now = GetTickCount64();
+		if (now - last_ms >= 1000) {
+			FILETIME c, x, k, u;
+			ULONGLONG cpu = 0;
+			if (GetProcessTimes(GetCurrentProcess(), &c, &x, &k, &u))
+				cpu = (((ULONGLONG)k.dwHighDateTime << 32) | k.dwLowDateTime) +
+				      (((ULONGLONG)u.dwHighDateTime << 32) | u.dwLowDateTime);
+			SYSTEM_INFO si;
+			GetSystemInfo(&si);
+			double load = 0.0;
+			if (last_ms && now > last_ms)
+				load = (double)(cpu - last_cpu) / 10000.0 / (double)(now - last_ms) / (double)si.dwNumberOfProcessors * 100.0;
+			last_ms = now;
+			last_cpu = cpu;
+			WCHAR text[128];
+			if (A.core && A.engine && en_engine_state(A.engine) == EN_ENGINE_RUNNING) {
+				struct en_core_stats st;
+				en_core_get_stats(A.core, &st);
+				const int ms = (int)(st.latency * 1000 / en_core_sample_rate(A.core)) + en_engine_device_latency_ms(A.engine);
+				swprintf_s(text, 128, TR("Verzögerung ≈ %d ms · CPU %.1f %%", "Delay ≈ %d ms · CPU %.1f %%"), ms, load);
+			} else {
+				swprintf_s(text, 128, TR("CPU %.1f %%", "CPU %.1f %%"), load);
+			}
+			SetWindowTextW(A.latency_label, text);
+		}
+	}
+
+	/* Monitor */
+	if (A.monitor && !A.monitor_failed && en_monitor_state(A.monitor) == EN_ENGINE_FAILED) {
+		WCHAR err[256], text[320];
+		en_monitor_error(A.monitor, err, 256);
+		swprintf_s(text, 320, TR("Mithören geht nicht: %ls", "Listening does not work: %ls"), err);
+		set_status(text);
+		A.monitor_failed = TRUE;
 	}
 
 	/* Engine state */
@@ -2822,6 +2922,37 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 			SendMessageW(A.vfx_check, BM_SETCHECK, A.cfg.vfx_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
 			show_vfx_state();
 			sound_changed();
+		}
+		break;
+	case ID_MONITOR:
+	case ID_TRAY_MONITOR:
+		if (id == ID_TRAY_MONITOR || code == BN_CLICKED) {
+			A.cfg.monitor = id == ID_TRAY_MONITOR ? !A.cfg.monitor
+							       : SendMessageW(A.monitor_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			SendMessageW(A.monitor_check, BM_SETCHECK, A.cfg.monitor ? BST_CHECKED : BST_UNCHECKED, 0);
+			monitor_apply();
+			schedule_save();
+		}
+		break;
+	case ID_MONITOR_COMBO:
+		if (code == CBN_SELCHANGE) {
+			int sel = (int)SendMessageW(A.monitor_combo, CB_GETCURSEL, 0, 0);
+			if (sel <= 0 || sel > A.outputs.count)
+				A.cfg.monitor_id[0] = 0;
+			else
+				wcscpy_s(A.cfg.monitor_id, EN_DEV_ID_LEN, A.outputs.dev[sel - 1].id);
+			if (A.cfg.monitor)
+				monitor_apply();
+			schedule_save();
+		}
+		break;
+	case ID_LOW_LATENCY:
+		if (code == BN_CLICKED) {
+			A.cfg.low_latency = SendMessageW(A.low_latency_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			en_core_set_low_latency(A.core, A.cfg.low_latency);
+			en_engine_set_low_latency(A.engine, A.cfg.low_latency);
+			en_log(L"low latency %ls", A.cfg.low_latency ? L"on" : L"off");
+			schedule_save();
 		}
 		break;
 	case ID_THEME:
@@ -3605,6 +3736,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 		} else {
 			push_params();
 			engine_restart();
+			monitor_apply();
 			/* After a while without trouble the update counts as good. */
 			SetTimer(hwnd, TIMER_HEALTHY, HEALTHY_AFTER_MS, NULL);
 		}
@@ -3936,6 +4068,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 		CloseHandle(A.core_thread);
 	}
 	engine_stop_now();
+	if (A.monitor)
+		en_monitor_stop(A.monitor);
+	A.monitor = NULL;
 	en_play_stop();
 	en_core_free(A.core);
 	free(A.test_samples);

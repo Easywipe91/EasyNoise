@@ -62,6 +62,8 @@ struct en_core_stats {
 	uint64_t overruns;  /* times input had to be dropped */
 	uint64_t engine_errors; /* frames the engine failed to process */
 	size_t buffered;    /* samples waiting in the buffer right now */
+	size_t latency;     /* microphone to output inside the pipeline, in samples (without the devices) */
+	uint64_t monitor_underruns;
 };
 
 /* Creates the pipeline (loads the model, takes a moment). NULL on failure. */
@@ -90,6 +92,15 @@ void en_core_get_stats(en_core_t *core, struct en_core_stats *stats);
 
 /* Clears all buffers and filter states (for a new stream). */
 void en_core_reset(en_core_t *core);
+
+/* Monitor ("listen to yourself"): a second reader of the same output, for
+ * headphones with their own clock. Off by default; en_core_monitor_pull()
+ * then gives silence. */
+void en_core_set_monitor(en_core_t *core, bool on);
+size_t en_core_monitor_pull(en_core_t *core, float *mono, size_t frames);
+
+/* Low latency mode: a smaller buffer (2-3 frames instead of 3-5). */
+void en_core_set_low_latency(en_core_t *core, bool on);
 
 /* Recording of the unfiltered microphone (for the before/after test). Starts
  * a recording of "frames" samples, replacing an unfinished one. */

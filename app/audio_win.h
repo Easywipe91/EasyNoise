@@ -71,6 +71,21 @@ void en_engine_error(en_engine_t *engine, WCHAR *text, size_t text_chars);
 /* Stops the stream and frees the engine. */
 void en_engine_stop(en_engine_t *engine);
 
+/* Low latency mode of the output side (fewer samples queued at the device). */
+void en_engine_set_low_latency(en_engine_t *engine, BOOL on);
+
+/* Estimated delay of the devices themselves (input period plus what is
+ * queued at the output), in milliseconds; 0 before the stream runs. */
+int en_engine_device_latency_ms(en_engine_t *engine);
+
+/* Monitor: plays the filtered voice on a second device (headphones), with
+ * its own clock. device_id NULL or "": Windows' default playback device. */
+typedef struct en_monitor en_monitor_t;
+en_monitor_t *en_monitor_start(en_core_t *core, const WCHAR *device_id);
+enum en_engine_state en_monitor_state(en_monitor_t *monitor);
+void en_monitor_error(en_monitor_t *monitor, WCHAR *text, size_t text_chars);
+void en_monitor_stop(en_monitor_t *monitor);
+
 /* Plays mono samples (copied) on Windows' default playback device, in the
  * background. Replaces a running playback. */
 BOOL en_play_start(const float *mono, size_t frames, size_t rate);

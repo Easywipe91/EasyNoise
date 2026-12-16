@@ -104,6 +104,10 @@ weil Windows nur von Microsoft freigegebene Treiber lädt.
   im Tray-Symbol rot angezeigt.
 - **Presets:** Standard, Natürlich, Warm, Klar, Podcast – plus eigene (Namen
   eintippen → *Speichern*).
+- **Mithören:** deine Stimme live und gefiltert auf dem Kopfhörer (Gerät
+  wählbar, auch im Tray-Menü).
+- **Niedrige Latenz** (Einstellungen): kleinerer Puffer, weniger
+  Verzögerung. Verzögerung und CPU-Last stehen in der Übersicht.
 - **Vorher / Nachher:** 5 Sekunden aufnehmen und Original und gefilterte
   Fassung (mit den aktuellen Einstellungen) über die Lautsprecher vergleichen.
 - **Tray-Menü** (Rechtsklick): Stumm, Rauschunterdrückung, Equalizer,
@@ -222,6 +226,10 @@ ship such a driver because Windows only loads drivers approved by Microsoft.
   **push-to-talk** (hold a key). Muted shows as a red tray icon.
 - **Presets:** Standard, Natural, Warm, Clear, Podcast – plus your own (type a
   name → *Save*).
+- **Listen to yourself:** your voice live and filtered on headphones (device
+  selectable, also in the tray menu).
+- **Low latency** (settings): smaller buffer, less delay. Delay and CPU load
+  are shown on the overview.
 - **Before / after:** record 5 seconds and compare the original with the
   filtered version (current settings) on your speakers.
 - **Tray menu** (right click): mute, noise suppression, equalizer,

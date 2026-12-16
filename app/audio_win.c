@@ -172,6 +172,9 @@ struct en_engine {
 
 	volatile LONG capture_ready;
 	volatile LONG render_ready;
+	volatile LONG low_latency;
+	volatile LONG device_latency_ms;
+	volatile LONG capture_period_ms;
 	volatile LONG failed;
 	WCHAR error[256];
 };
@@ -234,6 +237,7 @@ struct stream {
 	WAVEFORMATEX *mix;
 	HANDLE event;
 	UINT32 buffer_frames;
+	UINT32 period_frames;
 	UINT channels;
 };
 
@@ -318,6 +322,9 @@ static BOOL stream_open(struct en_engine *e, struct stream *s, const WCHAR *id, 
 		engine_fail(e, what, FAILED(hr) ? hr : E_FAIL);
 		return FALSE;
 	}
+	s->period_frames = (UINT32)((long long)default_period * rate / 10000000LL);
+	if (s->period_frames == 0 || s->period_frames > s->buffer_frames)
+		s->period_frames = s->buffer_frames;
 	return TRUE;
 }
 
@@ -345,6 +352,7 @@ static DWORD WINAPI capture_proc(LPVOID param)
 
 	if (!stream_open(e, &s, e->input_id, (DWORD)en_core_sample_rate(e->core), L"Mikrofon"))
 		goto done;
+	InterlockedExchange(&e->capture_period_ms, (LONG)(s.period_frames * 1000 / en_core_sample_rate(e->core)));
 
 	hr = IAudioClient_GetService(s.client, &EN_IID_IAudioCaptureClient, (void **)&capture);
 	if (FAILED(hr)) {
@@ -519,9 +527,18 @@ static DWORD WINAPI render_proc(LPVOID param)
 			engine_fail(e, L"Ausgabegerät schreiben", hr);
 			break;
 		}
-		if (padding >= s.buffer_frames)
+		/* Low latency: keep only two device periods queued instead of
+		 * the whole buffer. */
+		UINT32 target = s.buffer_frames;
+		if (e->low_latency && s.period_frames * 2 < target)
+			target = s.period_frames * 2;
+		{
+			const size_t rate = en_core_sample_rate(e->core);
+			InterlockedExchange(&e->device_latency_ms, (LONG)(target * 1000 / rate) + e->capture_period_ms);
+		}
+		if (padding >= target)
 			continue;
-		const UINT32 frames = s.buffer_frames - padding;
+		const UINT32 frames = target - padding;
 
 		BYTE *data = NULL;
 		hr = IAudioRenderClient_GetBuffer(render, frames, &data);
@@ -603,6 +620,17 @@ enum en_engine_state en_engine_state(en_engine_t *e)
 	if (e->capture_ready && e->render_ready)
 		return EN_ENGINE_RUNNING;
 	return EN_ENGINE_STARTING;
+}
+
+void en_engine_set_low_latency(en_engine_t *e, BOOL on)
+{
+	if (e)
+		InterlockedExchange(&e->low_latency, on ? 1 : 0);
+}
+
+int en_engine_device_latency_ms(en_engine_t *e)
+{
+	return e ? (int)e->device_latency_ms : 0;
 }
 
 void en_engine_error(en_engine_t *e, WCHAR *text, size_t text_chars)
@@ -778,4 +806,175 @@ BOOL en_play_start(const float *mono, size_t frames, size_t rate)
 BOOL en_play_active(void)
 {
 	return g_player && g_player->active;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Monitor: the filtered voice on headphones                                 */
+/* ------------------------------------------------------------------------- */
+
+struct en_monitor {
+	struct en_engine e; /* stop_event, error handling, core */
+	HANDLE thread;
+	volatile LONG running;
+};
+
+static DWORD WINAPI monitor_proc(LPVOID param)
+{
+	struct en_monitor *m = param;
+	struct en_engine *e = &m->e;
+	struct stream s;
+	IAudioRenderClient *render = NULL;
+	IMMDeviceEnumerator *enumerator = NULL;
+	IMMDevice *device = NULL;
+	LPWSTR default_id = NULL;
+	float *mono = NULL;
+	DWORD task_index = 0;
+	HANDLE mmcss = NULL;
+	BOOL com = FALSE;
+	HRESULT hr;
+
+	memset(&s, 0, sizeof(s));
+	hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
+		engine_fail(e, L"COM", hr);
+		goto done;
+	}
+	com = SUCCEEDED(hr);
+	mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_index);
+
+	const WCHAR *id = e->output_id;
+	if (!id[0]) {
+		/* Windows' default playback device */
+		hr = CoCreateInstance(&EN_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &EN_IID_IMMDeviceEnumerator,
+				      (void **)&enumerator);
+		if (SUCCEEDED(hr))
+			hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &device);
+		if (SUCCEEDED(hr))
+			hr = IMMDevice_GetId(device, &default_id);
+		if (FAILED(hr) || !default_id) {
+			engine_fail(e, L"Mithören", FAILED(hr) ? hr : E_FAIL);
+			goto done;
+		}
+		id = default_id;
+	}
+	if (!stream_open(e, &s, id, (DWORD)en_core_sample_rate(e->core), L"Mithören"))
+		goto done;
+	hr = IAudioClient_GetService(s.client, &EN_IID_IAudioRenderClient, (void **)&render);
+	if (FAILED(hr)) {
+		engine_fail(e, L"Mithören", hr);
+		goto done;
+	}
+	mono = calloc((size_t)s.buffer_frames, sizeof(float));
+	if (!mono) {
+		engine_fail(e, L"Speicher", E_OUTOFMEMORY);
+		goto done;
+	}
+	en_core_set_monitor(e->core, true);
+	hr = IAudioClient_Start(s.client);
+	if (FAILED(hr)) {
+		engine_fail(e, L"Mithören", hr);
+		goto done;
+	}
+	InterlockedExchange(&m->running, 1);
+
+	/* Two device periods queued: what you hear of yourself should be
+	 * as quick as possible. */
+	const UINT32 target = s.period_frames * 2 < s.buffer_frames ? s.period_frames * 2 : s.buffer_frames;
+	HANDLE waits[2] = {e->stop_event, s.event};
+	for (;;) {
+		DWORD w = WaitForMultipleObjects(2, waits, FALSE, 1000);
+		if (w == WAIT_OBJECT_0)
+			break;
+		if (w != WAIT_OBJECT_0 + 1 && w != WAIT_TIMEOUT) {
+			engine_fail(e, L"Mithören", HRESULT_FROM_WIN32(GetLastError()));
+			break;
+		}
+		UINT32 padding = 0;
+		hr = IAudioClient_GetCurrentPadding(s.client, &padding);
+		if (FAILED(hr)) {
+			engine_fail(e, L"Mithören", hr);
+			break;
+		}
+		if (padding >= target)
+			continue;
+		const UINT32 frames = target - padding;
+		BYTE *data = NULL;
+		hr = IAudioRenderClient_GetBuffer(render, frames, &data);
+		if (FAILED(hr)) {
+			engine_fail(e, L"Mithören", hr);
+			break;
+		}
+		en_core_monitor_pull(e->core, mono, frames);
+		float *out = (float *)data;
+		const UINT nch = s.channels;
+		for (UINT32 i = 0; i < frames; i++)
+			for (UINT c = 0; c < nch; c++)
+				out[(size_t)i * nch + c] = mono[i];
+		IAudioRenderClient_ReleaseBuffer(render, frames, 0);
+	}
+
+done:
+	en_core_set_monitor(e->core, false);
+	InterlockedExchange(&m->running, 0);
+	if (render)
+		IAudioRenderClient_Release(render);
+	stream_close(&s);
+	free(mono);
+	if (default_id)
+		CoTaskMemFree(default_id);
+	if (device)
+		IMMDevice_Release(device);
+	if (enumerator)
+		IMMDeviceEnumerator_Release(enumerator);
+	if (mmcss)
+		AvRevertMmThreadCharacteristics(mmcss);
+	if (com)
+		CoUninitialize();
+	return 0;
+}
+
+en_monitor_t *en_monitor_start(en_core_t *core, const WCHAR *device_id)
+{
+	if (!core)
+		return NULL;
+	struct en_monitor *m = calloc(1, sizeof(*m));
+	if (!m)
+		return NULL;
+	m->e.core = core;
+	copy_text(m->e.output_id, EN_DEV_ID_LEN, device_id ? device_id : L"");
+	m->e.stop_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (!m->e.stop_event) {
+		free(m);
+		return NULL;
+	}
+	m->thread = CreateThread(NULL, 0, monitor_proc, m, 0, NULL);
+	if (!m->thread) {
+		CloseHandle(m->e.stop_event);
+		free(m);
+		return NULL;
+	}
+	return m;
+}
+
+enum en_engine_state en_monitor_state(en_monitor_t *m)
+{
+	if (!m || m->e.failed)
+		return EN_ENGINE_FAILED;
+	return m->running ? EN_ENGINE_RUNNING : EN_ENGINE_STARTING;
+}
+
+void en_monitor_error(en_monitor_t *m, WCHAR *text, size_t text_chars)
+{
+	en_engine_error(m ? &m->e : NULL, text, text_chars);
+}
+
+void en_monitor_stop(en_monitor_t *m)
+{
+	if (!m)
+		return;
+	SetEvent(m->e.stop_event);
+	WaitForSingleObject(m->thread, 10000);
+	CloseHandle(m->thread);
+	CloseHandle(m->e.stop_event);
+	free(m);
 }

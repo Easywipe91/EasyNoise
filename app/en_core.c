@@ -52,6 +52,9 @@ typedef pthread_mutex_t en_lock_t;
  * hears. */
 #define EN_MIN_HOPS 3
 #define EN_MAX_HOPS 5
+/* The same in the low latency mode: less safety against hiccups. */
+#define EN_LOW_MIN_HOPS 2
+#define EN_LOW_MAX_HOPS 3
 /* Fill level error (in samples) that is tolerated without any speed
  * correction, so equal clocks give bit-exact audio. */
 #define EN_DEADBAND 100.0
@@ -65,6 +68,25 @@ typedef pthread_mutex_t en_lock_t;
 /* After playback starts, the buffer first reads at the plain speed for this
  * long and takes its average fill level as the level to hold. */
 #define EN_SETTLE_SECONDS 1.0
+
+/* One reader of the output buffer: the output device, or the monitor
+ * (headphones). Each follows its own device clock. */
+struct en_reader {
+	bool active;
+	size_t rd;
+	size_t count;
+	double frac;          /* fractional read position, 0 <= frac < 1 */
+	float prev;           /* the sample read before rd, for interpolation */
+	double fill_setpoint; /* fill level to hold, in samples; 0 while settling */
+	double settle_sum;
+	size_t settle_left;   /* samples still to play before the level is fixed */
+	size_t settle_n;
+	double fill_avg;      /* smoothed fill level */
+	bool primed;
+	uint64_t underruns;
+};
+
+#define EN_READERS 2 /* 0: output device, 1: monitor */
 
 struct en_core {
 	/* Engine and processing state: only touched by the push() thread
@@ -104,23 +126,25 @@ struct en_core {
 	size_t rec_len;
 	bool rec_active;
 
-	/* Ring buffer between push() and pull(). */
+	/* Ring buffer between push() and the pull()s. */
 	en_lock_t ring_lock;
 	float *ring;
 	size_t ring_cap;
-	size_t ring_rd;
-	size_t ring_count;
-	double ring_frac; /* fractional read position, 0 <= frac < 1 */
-	float ring_prev;  /* the sample read before ring_rd, for interpolation */
-	double fill_setpoint; /* fill level to hold, in samples; 0 while settling */
-	double settle_sum;
-	size_t settle_left;   /* samples still to play before the level is fixed */
-	size_t settle_n;
-	double fill_avg;      /* smoothed fill level */
-	bool primed;
-	uint64_t underruns;
+	size_t ring_wr;
+	struct en_reader readers[EN_READERS];
+	bool low_latency;
 	uint64_t overruns;
 };
+
+static void en_reader_reset(en_core_t *core, struct en_reader *r)
+{
+	const bool active = r->active;
+	const uint64_t underruns = r->underruns;
+	memset(r, 0, sizeof(*r));
+	r->active = active;
+	r->underruns = underruns;
+	r->rd = core->ring_wr;
+}
 
 static float en_clampf(float v, float lo, float hi)
 {
@@ -161,16 +185,10 @@ static void en_core_reset_locked(en_core_t *core)
 	en_dyn_reset(&core->dyn);
 	en_vfx_reset(&core->vfx);
 	core->mute_gain = core->params.muted ? 0.0f : 1.0f;
-	core->ring_rd = 0;
-	core->ring_count = 0;
-	core->ring_frac = 0.0;
-	core->ring_prev = 0.0f;
-	core->fill_setpoint = 0.0;
-	core->fill_avg = 0.0;
-	core->settle_sum = 0.0;
-	core->settle_left = 0;
-	core->settle_n = 0;
-	core->primed = false;
+	core->ring_wr = 0;
+	core->readers[0].active = true;
+	for (int i = 0; i < EN_READERS; i++)
+		en_reader_reset(core, &core->readers[i]);
 }
 
 en_core_t *en_core_create(void)
@@ -271,9 +289,15 @@ void en_core_get_stats(en_core_t *core, struct en_core_stats *stats)
 	en_lock_release(&core->params_lock);
 
 	en_lock_acquire(&core->ring_lock);
-	stats->underruns = core->underruns;
+	stats->underruns = core->readers[0].underruns;
 	stats->overruns = core->overruns;
-	stats->buffered = core->ring_count;
+	stats->buffered = core->readers[0].count;
+	stats->monitor_underruns = core->readers[1].underruns;
+	{
+		const struct en_reader *r = &core->readers[0];
+		const double fill = r->primed ? (r->fill_setpoint > 0.0 ? r->fill_avg : (double)r->count) : (double)r->count;
+		stats->latency = core->delay + en_dyn_latency(&core->dyn) + (size_t)(fill + 0.5);
+	}
 	en_lock_release(&core->ring_lock);
 }
 
@@ -325,30 +349,40 @@ static void en_core_apply_params(en_core_t *core)
 	core->applied_valid = true;
 }
 
-/* Appends one finished frame to the ring (called by the push() thread). */
+/* Appends one finished frame to the ring (called by the push() thread). A
+ * reader too far behind loses its oldest samples. */
 static void en_core_ring_write(en_core_t *core, const float *samples, size_t count)
 {
 	en_lock_acquire(&core->ring_lock);
-
-	if (core->ring_count + count > core->ring_cap) {
-		/* Too much waiting: drop the oldest audio. */
-		size_t drop = core->ring_count + count - core->ring_cap;
-		if (drop > core->ring_count)
-			drop = core->ring_count;
-		core->ring_rd = (core->ring_rd + drop) % core->ring_cap;
-		core->ring_count -= drop;
-		core->overruns++;
+	if (count > core->ring_cap) {
+		samples += count - core->ring_cap;
+		count = core->ring_cap;
 	}
-
-	size_t wr = (core->ring_rd + core->ring_count) % core->ring_cap;
+	for (int i = 0; i < EN_READERS; i++) {
+		struct en_reader *r = &core->readers[i];
+		if (!r->active)
+			continue;
+		if (r->count + count > core->ring_cap) {
+			size_t drop = r->count + count - core->ring_cap;
+			if (drop > r->count)
+				drop = r->count;
+			r->rd = (r->rd + drop) % core->ring_cap;
+			r->count -= drop;
+			if (i == 0)
+				core->overruns++;
+		}
+	}
+	size_t wr = core->ring_wr;
 	size_t first = core->ring_cap - wr;
 	if (first > count)
 		first = count;
 	memcpy(core->ring + wr, samples, first * sizeof(float));
 	if (count > first)
 		memcpy(core->ring, samples + first, (count - first) * sizeof(float));
-	core->ring_count += count;
-
+	core->ring_wr = (wr + count) % core->ring_cap;
+	for (int i = 0; i < EN_READERS; i++)
+		if (core->readers[i].active)
+			core->readers[i].count += count;
 	en_lock_release(&core->ring_lock);
 }
 
@@ -484,34 +518,31 @@ void en_core_push(en_core_t *core, const float *mono, size_t frames)
 	en_lock_release(&core->params_lock);
 }
 
-size_t en_core_pull(en_core_t *core, float *mono, size_t frames)
+static size_t en_reader_pull(en_core_t *core, struct en_reader *r, float *mono, size_t frames)
 {
-	if (!mono)
-		return 0;
-	if (!core) {
+
+	size_t produced = 0;
+	const size_t min_fill = core->hop * (core->low_latency ? EN_LOW_MIN_HOPS : EN_MIN_HOPS);
+	const size_t max_fill = core->hop * (core->low_latency ? EN_LOW_MAX_HOPS : EN_MAX_HOPS);
+
+	if (!r->active) {
 		memset(mono, 0, frames * sizeof(float));
 		return 0;
 	}
 
-	size_t produced = 0;
-	const size_t min_fill = core->hop * EN_MIN_HOPS;
-	const size_t max_fill = core->hop * EN_MAX_HOPS;
-
-	en_lock_acquire(&core->ring_lock);
-
-	if (!core->primed && core->ring_count >= min_fill) {
+	if (!r->primed && r->count >= min_fill) {
 		/* Enough audio has collected to ride out timing jitter. Hold
 		 * the level it started with. */
-		core->primed = true;
-		core->fill_setpoint = 0.0;
-		core->fill_avg = (double)core->ring_count;
-		core->settle_sum = 0.0;
-		core->settle_n = 0;
-		core->settle_left = core->rate * (size_t)EN_SETTLE_SECONDS;
-		core->ring_frac = 0.0;
+		r->primed = true;
+		r->fill_setpoint = 0.0;
+		r->fill_avg = (double)r->count;
+		r->settle_sum = 0.0;
+		r->settle_n = 0;
+		r->settle_left = core->rate * (size_t)EN_SETTLE_SECONDS;
+		r->frac = 0.0;
 	}
 
-	if (core->primed) {
+	if (r->primed) {
 		/* Follow the fill level (smoothed) and derive the reading speed
 		 * from how far it is from the level to hold: 1 means as fast
 		 * as the output asks, a bit more drains the buffer, a bit less
@@ -519,24 +550,32 @@ size_t en_core_pull(en_core_t *core, float *mono, size_t frames)
 		double alpha = (double)frames / ((double)core->rate * EN_FILL_SMOOTHING_SECONDS);
 		if (alpha > 1.0)
 			alpha = 1.0;
-		core->fill_avg += ((double)core->ring_count - core->fill_avg) * alpha;
+		r->fill_avg += ((double)r->count - r->fill_avg) * alpha;
 
 		double speed = 1.0;
-		const double error = core->fill_avg - core->fill_setpoint;
-		if (core->fill_setpoint == 0.0) {
+		const double error = r->fill_avg - r->fill_setpoint;
+		if (r->fill_setpoint == 0.0) {
 			/* Settling: plain speed, collect the average fill level. */
-			core->settle_sum += (double)core->ring_count;
-			core->settle_n++;
-			if (core->settle_left <= frames) {
-				double mean = core->settle_sum / (double)core->settle_n;
+			r->settle_sum += (double)r->count;
+			r->settle_n++;
+			if (r->settle_left <= frames) {
+				double mean = r->settle_sum / (double)r->settle_n;
 				if (mean < (double)min_fill)
 					mean = (double)min_fill;
 				if (mean > (double)max_fill)
 					mean = (double)max_fill;
-				core->fill_setpoint = mean;
-				core->fill_avg = mean;
+				r->fill_setpoint = mean;
+				r->fill_avg = mean;
+				/* Far too much buffered (a burst at the start): skip the
+				 * surplus once instead of draining it slowly. */
+				if ((double)r->count > (double)max_fill + (double)core->hop) {
+					const size_t drop = r->count - (size_t)mean;
+					r->rd = (r->rd + drop) % core->ring_cap;
+					r->count -= drop;
+					r->frac = 0.0;
+				}
 			} else {
-				core->settle_left -= frames;
+				r->settle_left -= frames;
 			}
 		} else if (error > EN_DEADBAND)
 			speed = 1.0 + (error - EN_DEADBAND) * EN_DRIFT_GAIN;
@@ -547,41 +586,100 @@ size_t en_core_pull(en_core_t *core, float *mono, size_t frames)
 		if (speed < 1.0 - EN_DRIFT_MAX)
 			speed = 1.0 - EN_DRIFT_MAX;
 		if (speed == 1.0)
-			core->ring_frac = 0.0; /* whole samples again */
+			r->frac = 0.0; /* whole samples again */
 
 		while (produced < frames) {
-			if (core->ring_count == 0) {
-				core->primed = false;
-				core->underruns++;
+			if (r->count == 0) {
+				r->primed = false;
+				r->underruns++;
 				break;
 			}
-			const float p1 = core->ring[core->ring_rd];
+			const float p1 = core->ring[r->rd];
 			float out = p1;
-			if (core->ring_frac > 0.0) {
-				const float p0 = core->ring_prev;
-				const float p2 = core->ring_count >= 2 ? core->ring[(core->ring_rd + 1) % core->ring_cap] : p1;
-				const float p3 = core->ring_count >= 3 ? core->ring[(core->ring_rd + 2) % core->ring_cap] : p2;
-				out = en_cubic(p0, p1, p2, p3, (float)core->ring_frac);
+			if (r->frac > 0.0) {
+				const float p0 = r->prev;
+				const float p2 = r->count >= 2 ? core->ring[(r->rd + 1) % core->ring_cap] : p1;
+				const float p3 = r->count >= 3 ? core->ring[(r->rd + 2) % core->ring_cap] : p2;
+				out = en_cubic(p0, p1, p2, p3, (float)r->frac);
 			}
 			mono[produced++] = out;
 
-			core->ring_frac += speed;
-			while (core->ring_frac >= 1.0 && core->ring_count > 0) {
-				core->ring_frac -= 1.0;
-				core->ring_prev = core->ring[core->ring_rd];
-				core->ring_rd = (core->ring_rd + 1) % core->ring_cap;
-				core->ring_count--;
+			r->frac += speed;
+			while (r->frac >= 1.0 && r->count > 0) {
+				r->frac -= 1.0;
+				r->prev = core->ring[r->rd];
+				r->rd = (r->rd + 1) % core->ring_cap;
+				r->count--;
 			}
-			if (core->ring_count == 0)
-				core->ring_frac = 0.0;
+			if (r->count == 0)
+				r->frac = 0.0;
 		}
 	}
-
-	en_lock_release(&core->ring_lock);
 
 	if (produced < frames)
 		memset(mono + produced, 0, (frames - produced) * sizeof(float));
 	return produced;
+}
+
+size_t en_core_pull(en_core_t *core, float *mono, size_t frames)
+{
+	if (!mono)
+		return 0;
+	if (!core) {
+		memset(mono, 0, frames * sizeof(float));
+		return 0;
+	}
+	en_lock_acquire(&core->ring_lock);
+	size_t n = en_reader_pull(core, &core->readers[0], mono, frames);
+	en_lock_release(&core->ring_lock);
+	return n;
+}
+
+size_t en_core_monitor_pull(en_core_t *core, float *mono, size_t frames)
+{
+	if (!mono)
+		return 0;
+	if (!core) {
+		memset(mono, 0, frames * sizeof(float));
+		return 0;
+	}
+	en_lock_acquire(&core->ring_lock);
+	size_t n = en_reader_pull(core, &core->readers[1], mono, frames);
+	en_lock_release(&core->ring_lock);
+	return n;
+}
+
+void en_core_set_monitor(en_core_t *core, bool on)
+{
+	if (!core)
+		return;
+	en_lock_acquire(&core->ring_lock);
+	core->readers[1].active = on;
+	en_reader_reset(core, &core->readers[1]);
+	en_lock_release(&core->ring_lock);
+}
+
+void en_core_set_low_latency(en_core_t *core, bool on)
+{
+	if (!core)
+		return;
+	en_lock_acquire(&core->ring_lock);
+	if (core->low_latency != on) {
+		core->low_latency = on;
+		/* Start over at the new level; going down drops what is
+		 * buffered above it (a short skip, once). */
+		const size_t keep = core->hop * (on ? EN_LOW_MIN_HOPS : EN_MIN_HOPS);
+		for (int i = 0; i < EN_READERS; i++) {
+			struct en_reader *r = &core->readers[i];
+			if (r->count > keep) {
+				r->rd = (r->rd + (r->count - keep)) % core->ring_cap;
+				r->count = keep;
+			}
+			r->primed = false;
+			r->frac = 0.0;
+		}
+	}
+	en_lock_release(&core->ring_lock);
 }
 
 /* ------------------------------------------------------------------------- */
