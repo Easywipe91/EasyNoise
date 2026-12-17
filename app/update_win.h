@@ -63,5 +63,12 @@ BOOL en_update_check_pending(void);
 /* The new version has been running fine: forget the old one. */
 void en_update_confirm_healthy(void);
 
+/* SHA-256 of a file as 64 lower case hex digits. */
+BOOL en_sha256_of_file(const WCHAR *path, WCHAR *hex, size_t hex_chars);
+
+/* Downloads url to path, but only keeps it if its SHA-256 is sha256 (hex).
+ * Blocks (network). */
+BOOL en_download_verified(const WCHAR *url, const WCHAR *path, const WCHAR *sha256, WCHAR *error, size_t error_chars);
+
 /* Version that was rolled back and is skipped by automatic checks ("" if none). */
 void en_update_skipped_version(WCHAR *text, size_t chars);

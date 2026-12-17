@@ -7,6 +7,9 @@
 #ifndef SourceExe
   #define SourceExe "..\build_x64\RelWithDebInfo\EasyNoise.exe"
 #endif
+#ifndef SourceDeck
+  #define SourceDeck "..\build_x64\RelWithDebInfo\EasyNoiseDeck.exe"
+#endif
 #ifndef OutDir
   #define OutDir "..\out"
 #endif
@@ -57,6 +60,8 @@ Name: "streamdeck"; Description: "{cm:StreamDeck}"; Check: StreamDeckInstalled
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+; The Stream Deck plugin program; EasyNoise.exe copies it into Stream Deck.
+Source: "{#SourceDeck}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\EasyNoise"; Filename: "{app}\EasyNoise.exe"
@@ -67,8 +72,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
   ValueData: """{app}\EasyNoise.exe"" --tray"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
-; The Stream Deck plugin is built into EasyNoise.exe; this copies it into
-; Stream Deck (closing and restarting Stream Deck if it runs).
+; Copies the Stream Deck plugin into Stream Deck (without closing it).
 Filename: "{app}\EasyNoise.exe"; Parameters: "--install-streamdeck"; Flags: runhidden waituntilterminated; Tasks: streamdeck
 Filename: "{app}\EasyNoise.exe"; Description: "{cm:LaunchProgram,EasyNoise}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\EasyNoise.exe"; Parameters: "--tray"; Flags: nowait skipifnotsilent

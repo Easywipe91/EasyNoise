@@ -409,12 +409,34 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 		return 1;
 	}
 
+	/* EasyNoise updates this plugin by putting a new exe in place of this
+	 * one (the running file is only renamed). Then this one ends cleanly
+	 * and Stream Deck starts the new one. */
+	WCHAR self[MAX_PATH];
+	FILETIME self_time = {0, 0};
+	DWORD self_len = GetModuleFileNameW(NULL, self, MAX_PATH);
+	BOOL watch_self = self_len > 0 && self_len < MAX_PATH;
+	if (watch_self) {
+		WIN32_FILE_ATTRIBUTE_DATA fa;
+		watch_self = GetFileAttributesExW(self, GetFileExInfoStandard, &fa);
+		if (watch_self)
+			self_time = fa.ftLastWriteTime;
+	}
+
 	/* Follow EasyNoise's state (it can also be changed by its own hotkey,
 	 * tray menu or window). */
-	while (!g_closed) {
+	for (unsigned tick = 1; !g_closed; tick++) {
 		refresh_keys(FALSE);
 		if (WaitForSingleObject(receiver, 250) == WAIT_OBJECT_0)
 			break;
+		if (watch_self && tick % 8 == 0) {
+			WIN32_FILE_ATTRIBUTE_DATA fa;
+			if (GetFileAttributesExW(self, GetFileExInfoStandard, &fa) &&
+			    CompareFileTime(&fa.ftLastWriteTime, &self_time) != 0) {
+				logf_("a new version of the plugin is in place, ending this one");
+				break;
+			}
+		}
 	}
 
 	WinHttpWebSocketClose(g_ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, NULL, 0);

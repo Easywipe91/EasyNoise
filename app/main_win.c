@@ -26,6 +26,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <windows.h>
 #include <commctrl.h>
 #include <objbase.h>
+#include <taskschd.h>
 #include <shellapi.h>
 
 #include <stddef.h>
@@ -116,6 +117,8 @@ enum {
 	ID_COMP_STRENGTH,
 	ID_COMP_MAKEUP,
 	ID_LIMITER,
+	ID_AGC,
+	ID_AGC_TARGET,
 	ID_MUTE,
 	ID_HOTKEY_MODE,
 	ID_HOTKEY,
@@ -217,6 +220,8 @@ struct sound {
 	int comp_strength; /* 1..10 */
 	int comp_makeup;   /* 0..18 dB */
 	int limiter;
+	int agc;           /* automatic level instead of the compressor */
+	int agc_target;    /* -30..-10 dBFS */
 };
 
 #define GATE_MIN -80
@@ -224,6 +229,8 @@ struct sound {
 #define COMP_MIN 1
 #define COMP_MAX 10
 #define MAKEUP_MAX 18
+#define AGC_MIN -30
+#define AGC_MAX -10
 
 enum { HOTKEY_OFF, HOTKEY_TOGGLE, HOTKEY_PTT };
 
@@ -265,6 +272,8 @@ static void sound_defaults(struct sound *s)
 	s->comp_strength = 5;
 	s->comp_makeup = 6;
 	s->limiter = TRUE;
+	s->agc = FALSE;
+	s->agc_target = -18;
 }
 
 static void settings_defaults(struct settings *s)
@@ -317,6 +326,8 @@ static const struct sound_field {
 	{L"dynamics", L"comp_strength", L"comp_strength", offsetof(struct sound, comp_strength), COMP_MIN, COMP_MAX},
 	{L"dynamics", L"comp_makeup", L"comp_makeup", offsetof(struct sound, comp_makeup), 0, MAKEUP_MAX},
 	{L"dynamics", L"limiter", L"limiter", offsetof(struct sound, limiter), 0, 1},
+	{L"dynamics", L"agc", L"agc", offsetof(struct sound, agc), 0, 1},
+	{L"dynamics", L"agc_target", L"agc_target", offsetof(struct sound, agc_target), AGC_MIN, AGC_MAX},
 };
 
 /* Older versions stored on/off values and the filter strength without the
@@ -417,30 +428,65 @@ static void settings_save(const struct settings *s)
  * rights, no administrator needed. The Run key stays as fallback. */
 #define TASK_NAME L"EasyNoise Autostart"
 
-/* Runs schtasks.exe hidden; returns its exit code (-1 if it did not run). */
-static int run_schtasks(const WCHAR *args)
+/* The task is set up through the Task Scheduler's own COM interface (no
+ * schtasks.exe in between). The GUIDs are written out here so no extra
+ * library is needed. */
+static const CLSID en_clsid_task_scheduler = {0x0f87369f, 0xa4e5, 0x4cfc, {0xbd, 0x3e, 0x73, 0xe6, 0x15, 0x45, 0x72, 0xdd}};
+static const IID en_iid_task_service = {0x2faba4c7, 0x4da9, 0x4013, {0x96, 0x97, 0x20, 0xcc, 0x3f, 0xd4, 0x0f, 0x85}};
+
+enum task_op { TASK_OP_QUERY, TASK_OP_CREATE, TASK_OP_DELETE };
+
+/* Does one thing with the autostart task; S_OK if it worked (for QUERY: the
+ * task exists). Any thread; sets COM up for itself. */
+static HRESULT autostart_task_op(enum task_op op, const WCHAR *xml)
 {
-	WCHAR sys[MAX_PATH];
-	if (!GetSystemDirectoryW(sys, MAX_PATH))
-		return -1;
-	WCHAR cmd[2048];
-	swprintf_s(cmd, 2048, L"\"%ls\\schtasks.exe\" %ls", sys, args);
-	STARTUPINFOW si;
-	PROCESS_INFORMATION pi;
-	memset(&si, 0, sizeof(si));
-	si.cb = sizeof(si);
-	si.dwFlags = STARTF_USESHOWWINDOW;
-	si.wShowWindow = SW_HIDE;
-	if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
-		return -1;
-	DWORD code = (DWORD)-1;
-	if (WaitForSingleObject(pi.hProcess, 15000) == WAIT_OBJECT_0)
-		GetExitCodeProcess(pi.hProcess, &code);
-	else
-		TerminateProcess(pi.hProcess, 1);
-	CloseHandle(pi.hThread);
-	CloseHandle(pi.hProcess);
-	return (int)code;
+	const HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	ITaskService *svc = NULL;
+	ITaskFolder *root = NULL;
+	BSTR root_path = SysAllocString(L"\\");
+	BSTR name = SysAllocString(TASK_NAME);
+	VARIANT none;
+	VariantInit(&none);
+
+	HRESULT hr = CoCreateInstance(&en_clsid_task_scheduler, NULL, CLSCTX_INPROC_SERVER, &en_iid_task_service, (void **)&svc);
+	if (SUCCEEDED(hr))
+		hr = ITaskService_Connect(svc, none, none, none, none);
+	if (SUCCEEDED(hr))
+		hr = ITaskService_GetFolder(svc, root_path, &root);
+	if (SUCCEEDED(hr)) {
+		switch (op) {
+		case TASK_OP_QUERY: {
+			IRegisteredTask *task = NULL;
+			hr = ITaskFolder_GetTask(root, name, &task);
+			if (task)
+				IRegisteredTask_Release(task);
+			break;
+		}
+		case TASK_OP_CREATE: {
+			BSTR text = SysAllocString(xml);
+			IRegisteredTask *task = NULL;
+			hr = text ? ITaskFolder_RegisterTask(root, name, text, TASK_CREATE_OR_UPDATE, none, none,
+							     TASK_LOGON_INTERACTIVE_TOKEN, none, &task)
+				  : E_OUTOFMEMORY;
+			if (task)
+				IRegisteredTask_Release(task);
+			SysFreeString(text);
+			break;
+		}
+		case TASK_OP_DELETE:
+			hr = ITaskFolder_DeleteTask(root, name, 0);
+			break;
+		}
+	}
+	if (root)
+		ITaskFolder_Release(root);
+	if (svc)
+		ITaskService_Release(svc);
+	SysFreeString(name);
+	SysFreeString(root_path);
+	if (SUCCEEDED(init))
+		CoUninitialize();
+	return hr;
 }
 
 static void xml_escape(const WCHAR *in, WCHAR *out, size_t chars)
@@ -511,29 +557,11 @@ static BOOL autostart_task_create(void)
 		   L"</Task>\r\n",
 		   user_xml, user_xml, exe_xml);
 
-	/* schtasks reads the task definition from a UTF-16 file. */
-	WCHAR path[MAX_PATH];
-	swprintf_s(path, MAX_PATH, L"%ls\\autostart-task.xml", en_data_dir());
-	BOOL ok = FALSE;
-	HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (f != INVALID_HANDLE_VALUE) {
-		const WCHAR bom = 0xFEFF;
-		DWORD w = 0;
-		ok = WriteFile(f, &bom, sizeof(bom), &w, NULL) &&
-		     WriteFile(f, xml, (DWORD)(wcslen(xml) * sizeof(WCHAR)), &w, NULL);
-		CloseHandle(f);
-	}
+	const HRESULT hr = autostart_task_op(TASK_OP_CREATE, xml);
 	free(xml);
-	if (ok) {
-		WCHAR args[MAX_PATH + 64];
-		swprintf_s(args, MAX_PATH + 64, L"/Create /TN \"" TASK_NAME L"\" /XML \"%ls\" /F", path);
-		int code = run_schtasks(args);
-		ok = code == 0;
-		if (!ok)
-			en_log(L"autostart task could not be created (schtasks %d)", code);
-	}
-	DeleteFileW(path);
-	return ok;
+	if (FAILED(hr))
+		en_log(L"autostart task could not be created (0x%08lx)", (unsigned long)hr);
+	return SUCCEEDED(hr);
 }
 
 static void run_key_set(BOOL on)
@@ -563,12 +591,12 @@ static BOOL run_key_exists(void)
 
 static BOOL autostart_task_exists(void)
 {
-	return run_schtasks(L"/Query /TN \"" TASK_NAME L"\"") == 0;
+	return autostart_task_op(TASK_OP_QUERY, NULL) == S_OK;
 }
 
 /* Switches the autostart on (task, or the Run key if the task is not
  * possible) or off (both). Returns TRUE if the fast task is used. Takes a
- * moment (schtasks): call it off the window thread. */
+ * moment: call it off the window thread. */
 static BOOL autostart_apply(BOOL on)
 {
 	if (on) {
@@ -582,7 +610,7 @@ static BOOL autostart_apply(BOOL on)
 		return FALSE;
 	}
 	if (autostart_task_exists())
-		run_schtasks(L"/Delete /TN \"" TASK_NAME L"\" /F");
+		autostart_task_op(TASK_OP_DELETE, NULL);
 	run_key_set(FALSE);
 	en_log(L"autostart: off");
 	return FALSE;
@@ -629,6 +657,7 @@ static struct app {
 	HWND gate_check, gate_slider, gate_value;
 	HWND comp_check, comp_slider, comp_value, makeup_slider, makeup_value;
 	HWND limiter_check;
+	HWND agc_check, agc_slider, agc_value;
 	HWND vfx_check, vfx_slider, vfx_value, vfx_combo;
 	HWND theme_combo;
 	HWND mute_button, hotkey_mode_combo, hotkey_ctrl, hotkey_label;
@@ -696,6 +725,11 @@ static struct en_core_params make_params(void)
 	p.dyn.comp_ratio = 1.5f + 0.45f * (float)A.cfg.snd.comp_strength;
 	p.dyn.comp_makeup_db = (float)A.cfg.snd.comp_makeup;
 	p.dyn.limiter = A.cfg.snd.limiter;
+	/* Either the compressor or the automatic level, never both. */
+	p.dyn.agc = A.cfg.snd.agc;
+	p.dyn.agc_target_db = (float)A.cfg.snd.agc_target;
+	if (p.dyn.agc)
+		p.dyn.comp = false;
 	p.vfx.enabled = A.cfg.vfx_enabled != 0;
 	p.vfx.pitch = A.cfg.vfx_pitch;
 	p.vfx.effect = A.cfg.vfx_effect;
@@ -852,6 +886,7 @@ static const struct card g_cards[] = {
 	{PAGE_SOUND, 224, 64, 752, 64, NULL, NULL},
 	{PAGE_SOUND, 224, 144, 420, 370, L"Stimm-Equalizer", L"Voice equalizer"},
 	{PAGE_SOUND, 660, 144, 316, 370, L"Dynamik", L"Dynamics"},
+	{PAGE_SOUND, 224, 528, 752, 84, NULL, NULL},
 	{PAGE_VOICE, 224, 340, 752, 140, L"Feinabstimmung", L"Fine tuning"},
 	{PAGE_MUTE, 224, 64, 752, 210, L"Stummschalten", L"Mute"},
 	{PAGE_PRESETS, 224, 64, 752, 130, L"Presets", L"Presets"},
@@ -1331,6 +1366,13 @@ static void tile_texts(int index, const WCHAR **name, BOOL *on, WCHAR *detail, s
 			   s->bass, s->low_mid, s->presence, s->treble);
 		break;
 	case 2:
+		if (s->agc) {
+			*name = TR("Auto-Lautstärke", "Auto level");
+			*on = TRUE;
+			swprintf_s(detail, chars, TR("Ziel %d dBFS · Limiter %ls", "Target %d dBFS · limiter %ls"), s->agc_target,
+				   s->limiter ? TR("an", "on") : TR("aus", "off"));
+			break;
+		}
 		*name = TR("Kompressor", "Compressor");
 		*on = s->comp;
 		swprintf_s(detail, chars, TR("Stärke %d · %+d dB · Limiter %ls", "Strength %d · %+d dB · limiter %ls"), s->comp_strength,
@@ -1735,6 +1777,8 @@ static void show_dyn_text(void)
 	SetWindowTextW(A.comp_value, text);
 	swprintf_s(text, 32, L"%+d dB", A.cfg.snd.comp_makeup);
 	SetWindowTextW(A.makeup_value, text);
+	swprintf_s(text, 32, L"%d dBFS", A.cfg.snd.agc_target);
+	SetWindowTextW(A.agc_value, text);
 }
 
 static void show_vfx_state(void)
@@ -1813,6 +1857,8 @@ static void enable_dyn_controls(void)
 	set_dim(A.comp_value, !(A.cfg.snd.comp));
 	EnableWindow(A.makeup_slider, A.cfg.snd.comp);
 	set_dim(A.makeup_value, !(A.cfg.snd.comp));
+	EnableWindow(A.agc_slider, A.cfg.snd.agc);
+	set_dim(A.agc_value, !(A.cfg.snd.agc));
 }
 
 static int A_content_height;
@@ -1934,6 +1980,14 @@ static void create_controls(void)
 		make_note(g_german ? dyn_names[i].sub_de : dyn_names[i].sub_en, x0, 480, 96, 16, TRUE);
 	}
 
+	A.agc_check = make_switch(TR("Automatische Lautstärke", "Automatic level"), 240, 544, 250, ID_AGC);
+	make_label(TR("Ziel", "Target"), 520, 548, 50, 18);
+	A.agc_slider = make_slider(570, 542, 280, ID_AGC_TARGET, AGC_MIN, AGC_MAX);
+	A.agc_value = make_label(L"", 856, 548, 100, 18);
+	make_note(TR("Gleicht leises und lautes Sprechen von selbst an – statt des Kompressors. In Pausen bleibt die Lautstärke stehen.",
+		     "Evens out quiet and loud speech by itself – instead of the compressor. In pauses the level is held."),
+		  240, 584, 720, 16, FALSE);
+
 	/* Voice */
 	UI.create_page = PAGE_VOICE;
 	A.vfx_check = make_switch(TR("Stimmverzerrer", "Voice changer"), 806, 20, 170, ID_VFX_ENABLED);
@@ -2039,6 +2093,8 @@ static void load_controls(void)
 	slider_set(A.comp_slider, snd->comp_strength);
 	slider_set(A.makeup_slider, snd->comp_makeup);
 	SendMessageW(A.limiter_check, BM_SETCHECK, snd->limiter ? BST_CHECKED : BST_UNCHECKED, 0);
+	SendMessageW(A.agc_check, BM_SETCHECK, snd->agc ? BST_CHECKED : BST_UNCHECKED, 0);
+	slider_set(A.agc_slider, snd->agc_target);
 	show_dyn_text();
 
 	show_vfx_controls();
@@ -2662,7 +2718,8 @@ static void tray_menu(void)
 	AppendMenuW(menu, MF_STRING | (A.cfg.snd.enabled ? MF_CHECKED : 0), ID_TRAY_TOGGLE,
 		    TR("Rauschunterdrückung", "Noise suppression"));
 	AppendMenuW(menu, MF_STRING | (A.cfg.snd.eq_enabled ? MF_CHECKED : 0), ID_TRAY_EQ, TR("Equalizer", "Equalizer"));
-	AppendMenuW(menu, MF_STRING | (A.cfg.snd.comp ? MF_CHECKED : 0), ID_TRAY_COMP, TR("Kompressor", "Compressor"));
+	AppendMenuW(menu, MF_STRING | (A.cfg.snd.comp || A.cfg.snd.agc ? MF_CHECKED : 0), ID_TRAY_COMP,
+		    A.cfg.snd.agc ? TR("Automatische Lautstärke", "Automatic level") : TR("Kompressor", "Compressor"));
 	AppendMenuW(menu, MF_POPUP, (UINT_PTR)voices, TR("Stimme", "Voice"));
 	AppendMenuW(menu, MF_STRING | (A.cfg.monitor ? MF_CHECKED : 0), ID_TRAY_MONITOR, TR("Mithören", "Listen to yourself"));
 	AppendMenuW(menu, MF_POPUP, (UINT_PTR)presets, TR("Preset", "Preset"));
@@ -2897,13 +2954,30 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 	case ID_COMP:
 	case ID_TRAY_COMP:
 		if (id == ID_TRAY_COMP || code == BN_CLICKED) {
-			if (id == ID_TRAY_COMP)
+			if (id == ID_TRAY_COMP && A.cfg.snd.agc)
+				A.cfg.snd.agc = FALSE; /* the level tile: switches off whichever is on */
+			else if (id == ID_TRAY_COMP)
 				A.cfg.snd.comp = !A.cfg.snd.comp;
 			else
 				A.cfg.snd.comp = SendMessageW(A.comp_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			if (A.cfg.snd.comp)
+				A.cfg.snd.agc = FALSE;
+			SendMessageW(A.comp_check, BM_SETCHECK, A.cfg.snd.comp ? BST_CHECKED : BST_UNCHECKED, 0);
+			SendMessageW(A.agc_check, BM_SETCHECK, A.cfg.snd.agc ? BST_CHECKED : BST_UNCHECKED, 0);
+			enable_dyn_controls();
+			sound_changed();
+		}
+		break;
+	case ID_AGC:
+		if (code == BN_CLICKED) {
+			A.cfg.snd.agc = SendMessageW(A.agc_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
+			if (A.cfg.snd.agc)
+				A.cfg.snd.comp = FALSE; /* one or the other */
 			SendMessageW(A.comp_check, BM_SETCHECK, A.cfg.snd.comp ? BST_CHECKED : BST_UNCHECKED, 0);
 			enable_dyn_controls();
 			sound_changed();
+			set_status(A.cfg.snd.agc ? TR("Automatische Lautstärke an (Kompressor aus).", "Automatic level on (compressor off).")
+						 : TR("Automatische Lautstärke aus.", "Automatic level off."));
 		}
 		break;
 	case ID_LIMITER:
@@ -3115,6 +3189,9 @@ static void on_hscroll(LPARAM lparam)
 	} else if (slider == A.makeup_slider) {
 		A.cfg.snd.comp_makeup = clamp_int(slider_pos(slider), 0, MAKEUP_MAX);
 		show_dyn_text();
+	} else if (slider == A.agc_slider) {
+		A.cfg.snd.agc_target = clamp_int(slider_pos(slider), AGC_MIN, AGC_MAX);
+		show_dyn_text();
 	} else {
 		for (int i = 0; i < 4; i++) {
 			if (slider == A.eq_slider[i]) {
@@ -3139,6 +3216,7 @@ struct bg_job {
 	BOOL autostart_result; /* out: autostart is on */
 	BOOL autostart_fast;   /* out: by the scheduled task */
 	enum en_deck_result deck_result;
+	BOOL deck_restart;                /* out: Stream Deck must restart for new keys */
 	WCHAR deck_error[256];
 };
 
@@ -3162,8 +3240,10 @@ static DWORD WINAPI bg_job_proc(LPVOID param)
 		job->autostart_result = job->autostart;
 	}
 	job->deck_result = EN_DECK_UP_TO_DATE;
-	if (job->deck)
+	if (job->deck) {
 		job->deck_result = en_deck_install(FALSE, job->deck_error, ARRAYSIZE(job->deck_error));
+		job->deck_restart = en_deck_restart_hint();
+	}
 	if (SUCCEEDED(com))
 		CoUninitialize();
 	if (!PostMessageW(A.hwnd, WM_APP_BG_DONE, 0, (LPARAM)job))
@@ -3195,7 +3275,12 @@ static void on_bg_done(struct bg_job *job)
 		SendMessageW(A.autostart_check, BM_SETCHECK, A.cfg.autostart ? BST_CHECKED : BST_UNCHECKED, 0);
 		schedule_save();
 	}
-	if (job->deck_result == EN_DECK_INSTALLED) {
+	if (job->deck_result == EN_DECK_INSTALLED && job->deck_restart) {
+		tray_balloon(L"EasyNoise", TR("Stream-Deck-Plugin aktualisiert. Starte Stream Deck einmal neu, damit neue Tasten erscheinen.",
+					      "Stream Deck plugin updated. Restart Stream Deck once to see new keys."));
+		set_status(TR("Stream-Deck-Plugin aktualisiert – Stream Deck einmal neu starten.",
+			      "Stream Deck plugin updated – restart Stream Deck once."));
+	} else if (job->deck_result == EN_DECK_INSTALLED) {
 		tray_balloon(L"EasyNoise", TR("Stream-Deck-Plugin installiert. Die EasyNoise-Tasten findest du in Stream Deck rechts in der Liste.",
 					      "Stream Deck plugin installed. The EasyNoise keys are in Stream Deck's action list."));
 		set_status(TR("Stream-Deck-Plugin installiert.", "Stream Deck plugin installed."));

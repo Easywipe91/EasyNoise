@@ -44,6 +44,8 @@ void en_dyn_default_settings(struct en_dyn_settings *s)
 	s->comp_ratio = 3.0f;
 	s->comp_makeup_db = 6.0f;
 	s->limiter = true;
+	s->agc = false;
+	s->agc_target_db = -18.0f;
 }
 
 void en_dyn_reset(struct en_dyn *d)
@@ -53,6 +55,10 @@ void en_dyn_reset(struct en_dyn *d)
 	d->gate_hold_left = 0;
 	d->gate_open = false;
 	d->comp_env = 0.0f;
+	d->agc_ms = 0.0f;
+	d->agc_level_db = d->s.agc_target_db;
+	d->agc_gain = 1.0f;
+	d->agc_count = 0;
 	memset(d->delay, 0, sizeof(d->delay));
 	d->pos = 0;
 	d->lim_gain = 1.0f;
@@ -72,6 +78,14 @@ void en_dyn_init(struct en_dyn *d, double sample_rate)
 
 	d->comp_att = coef(d->rate, 8.0);
 	d->comp_rel = coef(d->rate, 150.0);
+
+	/* Automatic level: the speech level is followed slowly (quieter: ~3 s,
+	 * louder: ~0.6 s, much louder: ~60 ms), only while someone talks. */
+	d->agc_ms_coef = coef(d->rate, 20.0);
+	d->agc_up = coef(1000.0, 600.0);
+	d->agc_down = coef(1000.0, 3000.0);
+	d->agc_fast = coef(1000.0, 60.0);
+	d->agc_gain_coef = coef(d->rate, 30.0);
 
 	size_t la = (size_t)(d->rate * EN_DYN_LOOKAHEAD_MS * 0.001 + 0.5);
 	if (la < 1)
@@ -93,6 +107,13 @@ void en_dyn_configure(struct en_dyn *d, const struct en_dyn_settings *s)
 	n.comp_threshold_db = clampf(n.comp_threshold_db == n.comp_threshold_db ? n.comp_threshold_db : -24.0f, -50.0f, 0.0f);
 	n.comp_ratio = clampf(n.comp_ratio == n.comp_ratio ? n.comp_ratio : 3.0f, 1.0f, 20.0f);
 	n.comp_makeup_db = clampf(n.comp_makeup_db == n.comp_makeup_db ? n.comp_makeup_db : 0.0f, 0.0f, 24.0f);
+	n.agc_target_db = clampf(n.agc_target_db == n.agc_target_db ? n.agc_target_db : -18.0f, -30.0f, -10.0f);
+	if (!d->s.agc && n.agc) {
+		/* Starts neutral and finds the level from the first words. */
+		d->agc_level_db = n.agc_target_db;
+		d->agc_ms = 0.0f;
+		d->agc_count = 0;
+	}
 	if (!d->s.gate && n.gate) {
 		/* Starts closed; opens within milliseconds when someone talks. */
 		d->gate_open = false;
@@ -117,6 +138,11 @@ float en_dyn_comp_gain_db(float level_db, float threshold_db, float ratio)
 		return slope * x * x / (2.0f * KNEE_DB);
 	}
 	return slope * over;
+}
+
+float en_dyn_agc_gain_db(const struct en_dyn *d)
+{
+	return d->s.agc ? 20.0f * log10f(d->agc_gain + 1e-12f) : 0.0f;
 }
 
 void en_dyn_process(struct en_dyn *d, float *samples, size_t frames)
@@ -154,8 +180,27 @@ void en_dyn_process(struct en_dyn *d, float *samples, size_t frames)
 		}
 		x *= d->gate_gain;
 
-		/* Compressor */
-		if (s->comp) {
+		/* Automatic level: measures every 1 ms, adjusts the gain smoothly. */
+		if (s->agc) {
+			d->agc_ms += (x * x - d->agc_ms) * d->agc_ms_coef;
+			if (++d->agc_count >= (size_t)(d->rate / 1000.0)) {
+				d->agc_count = 0;
+				const float now_db = 10.0f * log10f(d->agc_ms + 1e-12f);
+				if (now_db > EN_DYN_AGC_FLOOR_DB) {
+					const float diff = now_db - d->agc_level_db;
+					const float c = diff > 10.0f ? d->agc_fast : (diff > 0.0f ? d->agc_up : d->agc_down);
+					d->agc_level_db += diff * c;
+				}
+				/* In pauses the gain stays where it is, so noise is
+				 * not pulled up. */
+			}
+			const float gain_db = clampf(s->agc_target_db - d->agc_level_db, -EN_DYN_AGC_MAX_CUT_DB,
+						     EN_DYN_AGC_MAX_BOOST_DB);
+			const float target = powf(10.0f, gain_db / 20.0f);
+			d->agc_gain += (target - d->agc_gain) * d->agc_gain_coef;
+			x *= d->agc_gain;
+			d->comp_env = 0.0f;
+		} else if (s->comp) {
 			const float sq = x * x;
 			d->comp_env += (sq - d->comp_env) * (sq > d->comp_env ? d->comp_att : d->comp_rel);
 			const float level_db = 10.0f * log10f(d->comp_env + 1e-12f);
@@ -164,6 +209,8 @@ void en_dyn_process(struct en_dyn *d, float *samples, size_t frames)
 		} else {
 			d->comp_env = 0.0f;
 		}
+		if (!s->agc)
+			d->agc_gain = 1.0f;
 
 		/* Limiter with look-ahead: the gain is lowered before the peak
 		 * leaves the delay line. */

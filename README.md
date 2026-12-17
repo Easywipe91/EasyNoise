@@ -92,7 +92,9 @@ weil Windows nur von Microsoft freigegebene Treiber lädt.
 - **Rauschunterdrückung** mit einstellbarer Stärke und Nachfilter.
 - **Stimm-Equalizer** wie im OBS-Plugin.
 - **Lautstärke-Regelung:** *Noise Gate* (Sprechpausen ganz stumm),
-  *Kompressor* (gleicht laut und leise aus, mit „Lauter machen“) und
+  *Kompressor* (gleicht laut und leise aus, mit „Lauter machen“) oder
+  wahlweise *Automatische Lautstärke* (bringt leises und lautes Sprechen
+  von selbst auf eine Ziel-Lautstärke, hält in Pausen still) und
   *Limiter* (verhindert Übersteuern, standardmäßig an).
 - **Stimmverzerrer:** Tonhöhe ±12 Halbtöne (Monster bis Micky Maus) plus
   Effekte Roboter, Funk/Radio, Halle, Echo, Vocoder, Chor und Geist –
@@ -117,8 +119,9 @@ weil Windows nur von Microsoft freigegebene Treiber lädt.
   *Rauschfilter*, *Stimmverzerrer*, je eine Taste pro
   *Stimme*, *Stimme höher/tiefer* (zeigt die Tonhöhe an) und *Nächstes Preset*, mit eigenen Symbolen, die den
   aktuellen Zustand zeigen. Läuft EasyNoise nicht, startet die Taste es.
-  Das Plugin steckt in der EXE: EasyNoise installiert es selbst und hält es
-  nach Updates aktuell (abschaltbar).
+  EasyNoise installiert das Plugin selbst und hält es nach Updates aktuell
+  (abschaltbar) – ohne Stream Deck zu beenden; neue Tasten erscheinen nach
+  dem nächsten Start von Stream Deck.
 - **Schneller Autostart:** „Mit Windows starten“ nutzt eine Aufgabe der
   Windows-Aufgabenplanung (ohne Administratorrechte) und startet dadurch
   gleich beim Anmelden statt verzögert.
@@ -141,7 +144,11 @@ Einstellungen, Presets und Logdateien liegen in `%APPDATA%\EasyNoise`.
 Ausgabe laufen mit eigenen Uhren, EasyNoise gleicht die Abweichung unhörbar
 aus. Fällt ein Gerät weg, steht der Grund im Fenster und es wird automatisch
 neu versucht. Das Programm ist nicht signiert; SmartScreen kann beim ersten
-Start warnen („Weitere Informationen“ → „Trotzdem ausführen“).
+Start warnen („Weitere Informationen“ → „Trotzdem ausführen“). Meldet der
+Microsoft Defender die Datei (Namen mit „!ml“ sind Fehlalarme der
+KI-Erkennung): unter *Windows-Sicherheit → Schutzverlauf* wiederherstellen
+und unter <https://www.microsoft.com/wdsi/filesubmission> als Fehlalarm melden.
+Jede Release-Datei hat eine Prüfsumme und wird nur von GitHub Actions gebaut.
 
 ---
 
@@ -215,8 +222,9 @@ ship such a driver because Windows only loads drivers approved by Microsoft.
 - **Noise suppression** with adjustable strength and post filter.
 - **Voice equalizer** as in the OBS plugin.
 - **Level control:** *noise gate* (silent pauses), *compressor* (evens out
-  loud and quiet speech, with make-up gain) and *limiter* (prevents clipping,
-  on by default).
+  loud and quiet speech, with make-up gain) or alternatively *automatic
+  level* (brings quiet and loud speech to a target level by itself, holds
+  still in pauses) and *limiter* (prevents clipping, on by default).
 - **Voice changer:** pitch ±12 semitones (monster to chipmunk) plus robot,
   radio, hall, echo, vocoder, choir and ghost effects – combinable.
   Ready-made voices (monster, deep, high, robot, radio, hall, echo, vocoder,
@@ -237,9 +245,9 @@ ship such a driver because Windows only loads drivers approved by Microsoft.
 - **Stream Deck plugin** (optional in the installer when the Stream Deck
   software is installed): keys for *Mute*, *Push-to-Talk*, *Noise filter*,
   *Voice changer*, one key per *voice*, *Pitch up/down* (shows the pitch) and *Next preset*, with icons that show the current state. If EasyNoise is not
-  running, pressing a key starts it. The plugin is built into the exe:
-  EasyNoise installs it itself and keeps it up to date after updates (can be
-  turned off).
+  running, pressing a key starts it. EasyNoise installs the plugin itself
+  and keeps it up to date after updates (can be turned off) – without
+  closing Stream Deck; new keys appear after Stream Deck's next start.
 - **Fast autostart:** "Start with Windows" uses a Task Scheduler task (no
   administrator rights) and therefore starts right at sign-in instead of
   delayed.
@@ -259,7 +267,12 @@ logs live in `%APPDATA%\EasyNoise`.
 **Good to know:** latency is about 80–100 ms. Microphone and output run on
 separate clocks; EasyNoise compensates inaudibly. If a device disappears, the
 reason is shown and it retries automatically. The app is not code-signed, so
-SmartScreen may warn on first start ("More info" → "Run anyway").
+SmartScreen may warn on first start ("More info" → "Run anyway"). If
+Microsoft Defender flags the file (names ending in "!ml" are false positives
+of its machine-learning detection), restore it under *Windows Security →
+Protection history* and report it at
+<https://www.microsoft.com/wdsi/filesubmission>. Every release file has a
+checksum and is built only by GitHub Actions.
 
 ---
 

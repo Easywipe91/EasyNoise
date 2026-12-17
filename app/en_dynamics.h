@@ -19,6 +19,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 /* Level control after the noise filter and the EQ:
  *
  *   noise gate  -->  compressor (+ make-up gain)  -->  limiter
+ *                    or automatic level (AGC)
  *
  * The gate silences the pauses between words, the compressor evens out loud
  * and quiet speech, the limiter catches peaks before they clip. Mono, one
@@ -48,6 +49,8 @@ struct en_dyn_settings {
 	float comp_ratio;       /* 1..20 */
 	float comp_makeup_db;   /* 0..24 dB, applied when the compressor is on */
 	bool limiter;           /* peak limiter at EN_DYN_LIMIT_DB */
+	bool agc;               /* automatic level instead of the compressor */
+	float agc_target_db;    /* speech level it aims for, -30..-10 dBFS */
 };
 
 struct en_dyn {
@@ -65,6 +68,13 @@ struct en_dyn {
 	/* compressor */
 	float comp_env; /* mean square */
 	float comp_att, comp_rel;
+
+	/* automatic level: speech level estimate (dB) and applied gain */
+	float agc_ms;       /* short-term mean square */
+	float agc_level_db; /* slow estimate of the speech level */
+	float agc_gain;     /* linear, smoothed */
+	size_t agc_count;
+	float agc_ms_coef, agc_up, agc_down, agc_fast, agc_gain_coef;
 
 	/* limiter */
 	float delay[EN_DYN_MAX_LOOKAHEAD];
@@ -92,6 +102,13 @@ void en_dyn_process(struct en_dyn *d, float *samples, size_t frames);
 /* Compressor curve (soft knee), exposed for tests: gain change in dB for an
  * input level in dB. */
 float en_dyn_comp_gain_db(float level_db, float threshold_db, float ratio);
+
+/* Gain the automatic level applies right now, in dB (for the display). */
+float en_dyn_agc_gain_db(const struct en_dyn *d);
+
+#define EN_DYN_AGC_MAX_BOOST_DB 20.0f
+#define EN_DYN_AGC_MAX_CUT_DB 15.0f
+#define EN_DYN_AGC_FLOOR_DB -55.0f /* quieter than this is a pause, not speech */
 
 #ifdef __cplusplus
 }

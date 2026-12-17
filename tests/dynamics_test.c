@@ -232,6 +232,68 @@ int main(void)
 
 	free(x);
 	free(ref);
+	/* Automatic level: quiet and loud speech end up near the target;
+	 * pauses do not pull the noise up. */
+	{
+		const size_t m = (size_t)(RATE * 8); /* 8 s */
+		float *y = malloc(m * sizeof(float));
+		const float amps[3] = {0.005f, 0.05f, 0.5f}; /* about -49, -29, -9 dBFS RMS */
+		for (int k = 0; k < 3; k++) {
+			en_dyn_init(&d, RATE);
+			en_dyn_default_settings(&s);
+			s.agc = true;
+			s.agc_target_db = -18.0f;
+			s.limiter = true;
+			en_dyn_configure(&d, &s);
+			sine(y, m, amps[k], 220.0);
+			en_dyn_process(&d, y, m);
+			float out = db(rms(y + m - (size_t)RATE, (size_t)RATE));
+			CHECK(fabsf(out - (-18.0f)) < 3.0f || (k == 0 && out > -18.0f - 12.0f),
+			      "agc: %g dBFS in -> %g dBFS out", db(amps[k] / sqrtf(2.0f)), out);
+			CHECK(peak(y, m) <= 0.9f, "agc: no clipping, peak %g", peak(y, m));
+		}
+		/* 0.005 is -49 dBFS: needs 31 dB, at most 20 are allowed. */
+		{
+			float g = en_dyn_agc_gain_db(&d);
+			CHECK(g < -5.0f, "agc: loud input is turned down, gain %g dB", g);
+		}
+		/* Talk, then a long pause with faint noise: the gain does not climb. */
+		en_dyn_init(&d, RATE);
+		en_dyn_default_settings(&s);
+		s.agc = true;
+		s.limiter = false;
+		en_dyn_configure(&d, &s);
+		sine(y, (size_t)RATE * 3, 0.1f, 220.0); /* -23 dBFS */
+		unsigned seed = 7;
+		for (size_t i = (size_t)RATE * 3; i < m; i++) {
+			seed = seed * 1103515245u + 12345u;
+			y[i] = ((float)((seed >> 9) & 0xffff) / 32768.0f - 1.0f) * 0.0005f; /* about -70 dBFS */
+		}
+		en_dyn_process(&d, y, (size_t)RATE * 3);
+		float g_talk = en_dyn_agc_gain_db(&d);
+		en_dyn_process(&d, y + (size_t)RATE * 3, m - (size_t)RATE * 3);
+		float g_pause = en_dyn_agc_gain_db(&d);
+		CHECK(fabsf(g_pause - g_talk) < 1.0f, "agc: gain held in pauses (%g -> %g dB)", g_talk, g_pause);
+		CHECK(g_talk > 2.0f && g_talk < 8.0f, "agc: -23 dBFS needs about +5 dB, got %g", g_talk);
+
+		/* A sudden shout is pulled down within a fraction of a second. */
+		en_dyn_init(&d, RATE);
+		en_dyn_configure(&d, &s);
+		sine(y, (size_t)RATE * 4, 0.02f, 220.0); /* -37 dBFS, quiet talker */
+		sine(y + (size_t)RATE * 4, (size_t)RATE, 0.7f, 220.0);
+		en_dyn_process(&d, y, (size_t)RATE * 5);
+		float shout = db(rms(y + (size_t)RATE * 4 + (size_t)(RATE * 0.4), (size_t)(RATE * 0.6)));
+		CHECK(shout < -6.0f, "agc: shout after quiet talk at %g dBFS", shout);
+
+		/* Off: passes through unchanged (apart from the delay). */
+		en_dyn_init(&d, RATE);
+		en_dyn_default_settings(&s);
+		s.limiter = false;
+		en_dyn_configure(&d, &s);
+		CHECK(en_dyn_agc_gain_db(&d) == 0.0f, "agc off: 0 dB");
+		free(y);
+	}
+
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

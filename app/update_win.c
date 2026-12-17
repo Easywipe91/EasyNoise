@@ -363,7 +363,7 @@ void en_update_skipped_version(WCHAR *text, size_t chars)
 /* Download                                                                  */
 /* ------------------------------------------------------------------------- */
 
-static BOOL sha256_of_file(const WCHAR *path, WCHAR *hex, size_t hex_chars)
+BOOL en_sha256_of_file(const WCHAR *path, WCHAR *hex, size_t hex_chars)
 {
 	BCRYPT_ALG_HANDLE alg = NULL;
 	BCRYPT_HASH_HANDLE hash = NULL;
@@ -375,7 +375,7 @@ static BOOL sha256_of_file(const WCHAR *path, WCHAR *hex, size_t hex_chars)
 	if (hex_chars < 65)
 		return FALSE;
 
-	file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (file == INVALID_HANDLE_VALUE)
 		return FALSE;
 	chunk = malloc(65536);
@@ -413,6 +413,39 @@ done:
 	if (file != INVALID_HANDLE_VALUE)
 		CloseHandle(file);
 	return ok;
+}
+
+BOOL en_download_verified(const WCHAR *url, const WCHAR *path, const WCHAR *sha256, WCHAR *error, size_t error_chars)
+{
+	WCHAR part[MAX_PATH + 8], actual[65];
+	struct file_sink sink = {INVALID_HANDLE_VALUE, 0};
+	DWORD win_error = 0;
+
+	swprintf_s(part, MAX_PATH + 8, L"%ls.part", path);
+	sink.file = CreateFileW(part, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (sink.file == INVALID_HANDLE_VALUE) {
+		set_error(error, error_chars, L"Kein Schreibzugriff (Fehler %lu)", GetLastError());
+		return FALSE;
+	}
+	DWORD status = http_get(url, L"application/octet-stream", file_sink_write, &sink, &win_error);
+	CloseHandle(sink.file);
+	if (status != 200) {
+		DeleteFileW(part);
+		set_error(error, error_chars, L"Download fehlgeschlagen (HTTP %lu, Fehler %lu)", status, win_error);
+		return FALSE;
+	}
+	if (!en_sha256_of_file(part, actual, 65) || _wcsicmp(actual, sha256) != 0) {
+		DeleteFileW(part);
+		set_error(error, error_chars, L"Prüfsumme stimmt nicht - Download beschädigt");
+		return FALSE;
+	}
+	if (!MoveFileExW(part, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		DWORD code = GetLastError();
+		DeleteFileW(part);
+		set_error(error, error_chars, L"Datei kann nicht gespeichert werden (Fehler %lu)", code);
+		return FALSE;
+	}
+	return TRUE;
 }
 
 BOOL en_update_download(const struct en_release *release, WCHAR *path, size_t path_chars, WCHAR *error,
@@ -486,7 +519,7 @@ BOOL en_update_download(const struct en_release *release, WCHAR *path, size_t pa
 			expected[i] = (WCHAR)c;
 		}
 		expected[64] = 0;
-		if (!sha256_of_file(path, actual, 65) || wcscmp(expected, actual) != 0) {
+		if (!en_sha256_of_file(path, actual, 65) || wcscmp(expected, actual) != 0) {
 			set_error(error, error_chars, L"Prüfsumme stimmt nicht - Download beschädigt");
 			goto done;
 		}

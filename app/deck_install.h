@@ -16,8 +16,9 @@ You should have received a copy of the GNU General Public License along
 with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
-/* Installs the Stream Deck plugin that is built into EasyNoise.exe, and
- * keeps it at the same version as the app. */
+/* Installs the Stream Deck plugin (manifest and pictures built into
+ * EasyNoise.exe, EasyNoiseDeck.exe next to it) and keeps it at the same
+ * version as the app. */
 
 #pragma once
 
@@ -37,6 +38,11 @@ BOOL en_deck_streamdeck_present(void);
 BOOL en_deck_installed_version(WCHAR *version, size_t chars);
 
 /* Copies the plugin into Stream Deck's plugin folder unless the same version
- * is there already (force: always). Stream Deck is closed for that and
- * started again if it was running. */
+ * is there already (force: always). Nothing is closed: the running plugin
+ * replaces itself; new keys appear after Stream Deck's next start. Blocks
+ * (may download EasyNoiseDeck.exe): call it off the window thread. */
 enum en_deck_result en_deck_install(BOOL force, WCHAR *error, size_t error_chars);
+
+/* After en_deck_install: TRUE if Stream Deck is running and has to be
+ * restarted to show new or changed keys. */
+BOOL en_deck_restart_hint(void);
