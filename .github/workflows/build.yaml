@@ -543,12 +543,31 @@ jobs:
           & $mp -SignatureUpdate
           Write-Host "signature update: exit code $LASTEXITCODE"
           try { Get-MpComputerStatus | Format-List AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated } catch { Write-Host $_ }
+          # Does the scanner work at all? The harmless standard test file for
+          # virus scanners (put together here) has to be found.
+          $probe = Join-Path $env:RUNNER_TEMP 'probe.com'
+          $parts = 'X5O!P%@AP[4\PZX54(P^)7CC)7}', '$EICAR-STANDARD-', 'ANTIVIRUS-TEST-', 'FILE!$H+H*'
+          [System.IO.File]::WriteAllText($probe, ($parts -join ''))
+          & $mp -Scan -ScanType 3 -File $probe -DisableRemediation
+          Write-Host "SCAN test file: exit code $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 2) { throw 'the virus scanner does not find the test file' }
+          Remove-Item $probe -Force -ErrorAction SilentlyContinue
           foreach ($file in Get-ChildItem out -File) {
             & $mp -Scan -ScanType 3 -File $file.FullName -DisableRemediation
             $code = $LASTEXITCODE
             Write-Host "SCAN $($file.Name): exit code $code"
             if ($code -ne 0) { throw "Windows Defender: $($file.Name) not clean (exit code $code)" }
           }
+
+      # For comparison only: a version that Defender deleted on a real PC.
+      - name: Virus scan of 1.12.0
+        continue-on-error: true
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP 'old.exe'
+          Invoke-WebRequest https://github.com/Easywipe91/EasyNoise/releases/download/v1.12.0/EasyNoise.exe -OutFile $old
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File $old -DisableRemediation
+          Write-Host "SCAN 1.12.0: exit code $LASTEXITCODE"
+          exit 0
 
       - name: Upload app
         uses: actions/upload-artifact@v4
