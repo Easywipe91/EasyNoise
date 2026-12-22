@@ -86,6 +86,10 @@ enum en_engine_state en_monitor_state(en_monitor_t *monitor);
 void en_monitor_error(en_monitor_t *monitor, WCHAR *text, size_t text_chars);
 void en_monitor_stop(en_monitor_t *monitor);
 
+/* TRUE once a hanging driver kept an audio thread from ending: that thread
+ * may still look at the core, so the core must not be freed any more. */
+BOOL en_audio_abandoned(void);
+
 /* Plays mono samples (copied) on Windows' default playback device, in the
  * background. Replaces a running playback. */
 BOOL en_play_start(const float *mono, size_t frames, size_t rate);

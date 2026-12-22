@@ -55,9 +55,12 @@ void en_dyn_reset(struct en_dyn *d)
 	d->gate_hold_left = 0;
 	d->gate_open = false;
 	d->comp_env = 0.0f;
+	d->comp_mix = d->s.comp && !d->s.agc ? 1.0f : 0.0f;
 	d->agc_ms = 0.0f;
 	d->agc_level_db = d->s.agc_target_db;
 	d->agc_gain = 1.0f;
+	d->agc_floor_db = 0.0f;
+	d->agc_warmup = EN_DYN_AGC_WARMUP_MS;
 	d->agc_count = 0;
 	memset(d->delay, 0, sizeof(d->delay));
 	d->pos = 0;
@@ -112,6 +115,8 @@ void en_dyn_configure(struct en_dyn *d, const struct en_dyn_settings *s)
 		/* Starts neutral and finds the level from the first words. */
 		d->agc_level_db = n.agc_target_db;
 		d->agc_ms = 0.0f;
+		d->agc_floor_db = 0.0f;
+		d->agc_warmup = EN_DYN_AGC_WARMUP_MS;
 		d->agc_count = 0;
 	}
 	if (!d->s.gate && n.gate) {
@@ -186,7 +191,16 @@ void en_dyn_process(struct en_dyn *d, float *samples, size_t frames)
 			if (++d->agc_count >= (size_t)(d->rate / 1000.0)) {
 				d->agc_count = 0;
 				const float now_db = 10.0f * log10f(d->agc_ms + 1e-12f);
-				if (now_db > EN_DYN_AGC_FLOOR_DB) {
+				/* The background noise is what is left between the
+				 * syllables: down at once, up only slowly. Steady
+				 * noise therefore never counts as speech. */
+				if (d->agc_warmup > 0)
+					d->agc_warmup--;
+				else if (now_db < d->agc_floor_db)
+					d->agc_floor_db = fmaxf(now_db, EN_DYN_AGC_FLOOR_DB - EN_DYN_AGC_ABOVE_NOISE_DB);
+				else
+					d->agc_floor_db += EN_DYN_AGC_FLOOR_RISE_DB;
+				if (now_db > EN_DYN_AGC_FLOOR_DB && now_db > d->agc_floor_db + EN_DYN_AGC_ABOVE_NOISE_DB) {
 					const float diff = now_db - d->agc_level_db;
 					const float c = diff > 10.0f ? d->agc_fast : (diff > 0.0f ? d->agc_up : d->agc_down);
 					d->agc_level_db += diff * c;
@@ -198,19 +212,31 @@ void en_dyn_process(struct en_dyn *d, float *samples, size_t frames)
 						     EN_DYN_AGC_MAX_BOOST_DB);
 			const float target = powf(10.0f, gain_db / 20.0f);
 			d->agc_gain += (target - d->agc_gain) * d->agc_gain_coef;
-			x *= d->agc_gain;
-			d->comp_env = 0.0f;
-		} else if (s->comp) {
+		} else if (d->agc_gain != 1.0f) {
+			/* Just switched off: glide back instead of jumping. */
+			d->agc_gain += (1.0f - d->agc_gain) * d->agc_gain_coef;
+			if (fabsf(d->agc_gain - 1.0f) < 1e-4f)
+				d->agc_gain = 1.0f;
+		}
+		x *= d->agc_gain;
+
+		/* Compressor (never together with the automatic level) */
+		const float comp_target = s->comp && !s->agc ? 1.0f : 0.0f;
+		if (d->comp_mix != comp_target) {
+			d->comp_mix += (comp_target - d->comp_mix) * d->agc_gain_coef;
+			if (fabsf(comp_target - d->comp_mix) < 1e-4f)
+				d->comp_mix = comp_target;
+		}
+		if (d->comp_mix > 0.0f) {
 			const float sq = x * x;
 			d->comp_env += (sq - d->comp_env) * (sq > d->comp_env ? d->comp_att : d->comp_rel);
 			const float level_db = 10.0f * log10f(d->comp_env + 1e-12f);
 			const float gain_db = en_dyn_comp_gain_db(level_db, s->comp_threshold_db, s->comp_ratio);
-			x *= powf(10.0f, gain_db / 20.0f) * makeup;
+			const float gain = powf(10.0f, gain_db / 20.0f) * makeup;
+			x *= 1.0f + (gain - 1.0f) * d->comp_mix;
 		} else {
 			d->comp_env = 0.0f;
 		}
-		if (!s->agc)
-			d->agc_gain = 1.0f;
 
 		/* Limiter with look-ahead: the gain is lowered before the peak
 		 * leaves the delay line. */

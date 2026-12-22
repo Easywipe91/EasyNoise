@@ -160,14 +160,9 @@ bool en_vfx_init(struct en_vfx *v, double sample_rate)
 	return true;
 }
 
-void en_vfx_reset(struct en_vfx *v)
+/* Clears what the effects remember (echo, hall, chorus, filters). */
+static void reset_effects(struct en_vfx *v)
 {
-	if (!v->pbuf)
-		return;
-	memset(v->pbuf, 0, v->plen * sizeof(float));
-	v->pwrite = 0;
-	v->phase = 0.0;
-	v->pitch_ratio = powf(2.0f, (float)v->s.pitch / 12.0f);
 	v->ring_phase = 0.0;
 	memset(v->comb, 0, v->comb_len * sizeof(float));
 	v->comb_pos = 0;
@@ -199,6 +194,17 @@ void en_vfx_reset(struct en_vfx *v)
 	v->ghost_env = 0.0f;
 	memset(v->ghost_hp, 0, sizeof(v->ghost_hp));
 	memset(v->ghost_bp, 0, sizeof(v->ghost_bp));
+}
+
+void en_vfx_reset(struct en_vfx *v)
+{
+	if (!v->pbuf)
+		return;
+	memset(v->pbuf, 0, v->plen * sizeof(float));
+	v->pwrite = 0;
+	v->phase = 0.0;
+	v->pitch_ratio = powf(2.0f, (float)v->s.pitch / 12.0f);
+	reset_effects(v);
 	v->mix = v->s.enabled ? 1.0f : 0.0f;
 }
 
@@ -211,6 +217,9 @@ void en_vfx_configure(struct en_vfx *v, const struct en_vfx_settings *s)
 		n.pitch = EN_VFX_PITCH_RANGE;
 	if (n.effect < 0 || n.effect >= EN_VFX_EFFECT_COUNT)
 		n.effect = EN_VFX_NONE;
+	/* Another effect starts fresh, without the tail of its last use. */
+	if (v->pbuf && n.effect != v->s.effect)
+		reset_effects(v);
 	v->s = n;
 }
 

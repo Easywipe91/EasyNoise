@@ -46,10 +46,13 @@ int en_version_compare(int a_major, int a_minor, int a_patch, int b_major, int b
  * thread. Returns FALSE and fills error if that does not work. */
 BOOL en_update_check(struct en_release *release, WCHAR *error, size_t error_chars);
 
+/* Told how far a download is, 0..100 (from the thread that downloads). */
+typedef void (*en_progress_fn)(int percent, void *context);
+
 /* Downloads the new exe next to the running one and checks it against the
- * checksum of the release. Returns the path in path. */
+ * checksum of the release. Returns the path in path. progress may be NULL. */
 BOOL en_update_download(const struct en_release *release, WCHAR *path, size_t path_chars, WCHAR *error,
-			size_t error_chars);
+			size_t error_chars, en_progress_fn progress, void *progress_context);
 
 /* Puts the downloaded exe in place and starts it. The caller must exit
  * right after. */

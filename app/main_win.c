@@ -66,6 +66,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define WM_APP_REMOTE (WM_APP + 7)
 #define WM_APP_RENDERED (WM_APP + 8)
 #define WM_APP_BG_DONE (WM_APP + 9)
+#define WM_APP_PROGRESS (WM_APP + 10) /* wparam = percent of the update download */
 
 #define TIMER_TICK 1
 #define TIMER_SAVE 2
@@ -78,6 +79,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define TICK_MS 50
 #define SAVE_DELAY_MS 600
 #define RETRY_MS 3000
+#define PTT_REMOTE_TIMEOUT_MS 2000 /* the plugin reports about four times a second */
 #define FIRST_UPDATE_CHECK_MS 10000
 #define UPDATE_CHECK_INTERVAL_MS (12u * 60u * 60u * 1000u)
 #define HEALTHY_AFTER_MS 20000
@@ -639,6 +641,8 @@ static struct app {
 	en_engine_t *engine;
 	en_monitor_t *monitor;
 	BOOL monitor_failed;
+	ULONGLONG monitor_failed_at;
+	BOOL monitor_complained; /* the failure has been shown */
 	HWND monitor_check, monitor_combo, latency_label, low_latency_check;
 	ULONGLONG engine_failed_at;
 	enum en_engine_state last_state;
@@ -669,6 +673,7 @@ static struct app {
 	BOOL ptt_key;         /* push-to-talk hotkey held */
 	BOOL ptt_remote;      /* push-to-talk key on the Stream Deck held */
 	BOOL ptt_restore_mute;
+	ULONGLONG remote_seen_at; /* last sign of life of the Stream Deck plugin */
 	BOOL hotkey_failed;
 	BOOL sent_muted;      /* last mute state given to the core */
 
@@ -676,7 +681,7 @@ static struct app {
 	size_t test_frames;
 	BOOL test_recording;
 	BOOL test_rendering;
-	HWND auto_update_check, version_label, update_button, deck_check;
+	HWND auto_update_check, version_label, update_button, deck_check, progress;
 
 	struct en_release available; /* newer release found by the last check */
 	BOOL has_available;
@@ -816,7 +821,12 @@ static void monitor_apply(void)
 	A.monitor_failed = FALSE;
 	if (A.cfg.monitor && A.core) {
 		A.monitor = en_monitor_start(A.core, A.cfg.monitor_id);
-		en_log(L"monitor on (%ls)", A.cfg.monitor_id[0] ? A.cfg.monitor_id : L"default device");
+		if (!A.monitor_complained)
+			en_log(L"monitor on (%ls)", A.cfg.monitor_id[0] ? A.cfg.monitor_id : L"default device");
+		if (!A.monitor) {
+			A.monitor_failed = TRUE;
+			A.monitor_failed_at = GetTickCount64();
+		}
 	}
 }
 
@@ -1685,6 +1695,15 @@ static void fill_channel_combo(void)
 		SendMessageW(A.channel_combo, CB_ADDSTRING, 0, (LPARAM)text);
 	}
 	int count = 2 + (int)channels;
+	if (A.cfg.input_channel >= count && channels == 0) {
+		/* The microphone is not there right now (unplugged, or its
+		 * driver is still starting): keep the choice for later. */
+		WCHAR text[32];
+		swprintf_s(text, 32, TR("Nur Kanal %u", "Channel %u only"), (unsigned)(A.cfg.input_channel - EN_CHANNEL_FIRST + 1));
+		SendMessageW(A.channel_combo, CB_ADDSTRING, 0, (LPARAM)text);
+		SendMessageW(A.channel_combo, CB_SETCURSEL, (WPARAM)(count), 0);
+		return;
+	}
 	if (A.cfg.input_channel >= count)
 		A.cfg.input_channel = EN_CHANNEL_AUTO;
 	SendMessageW(A.channel_combo, CB_SETCURSEL, (WPARAM)A.cfg.input_channel, 0);
@@ -1765,6 +1784,33 @@ static void refresh_devices(void)
 	en_list_devices(TRUE, &A.inputs);
 	en_list_devices(FALSE, &A.outputs);
 	en_log(L"devices: %d inputs, %d outputs", A.inputs.count, A.outputs.count);
+	fill_device_combos();
+}
+
+static BOOL same_devices(const struct en_device_list *a, const struct en_device_list *b)
+{
+	if (a->count != b->count)
+		return FALSE;
+	for (int i = 0; i < a->count; i++)
+		if (wcscmp(a->dev[i].id, b->dev[i].id) != 0 || wcscmp(a->dev[i].name, b->dev[i].name) != 0 ||
+		    !a->dev[i].is_default != !b->dev[i].is_default)
+			return FALSE;
+	return TRUE;
+}
+
+/* Like refresh_devices(), but leaves the lists alone if nothing changed (an
+ * open list would close). */
+static void refresh_devices_if_changed(void)
+{
+	static struct en_device_list inputs, outputs;
+	if (!en_list_devices(TRUE, &inputs) || !en_list_devices(FALSE, &outputs))
+		return;
+	const BOOL channels_unknown = A.cfg.input_id[0] && A.input_channels == 0 && device_name_by_id(&inputs, A.cfg.input_id);
+	if (same_devices(&inputs, &A.inputs) && same_devices(&outputs, &A.outputs) && !channels_unknown)
+		return;
+	A.inputs = inputs;
+	A.outputs = outputs;
+	en_log(L"devices changed: %d inputs, %d outputs", A.inputs.count, A.outputs.count);
 	fill_device_combos();
 }
 
@@ -1882,6 +1928,14 @@ static int A_content_height;
 #define MINI_H 476
 #define MINI_CLASS L"EasyNoiseMini"
 
+/* Bar at the bottom of every page while an update downloads; -1 hides it. */
+static void show_progress(int percent)
+{
+	SetPropW(A.progress, L"EN.page", (HANDLE)(INT_PTR)(percent < 0 ? PAGE_COUNT : PAGE_ALL));
+	ShowWindow(A.progress, percent < 0 ? SW_HIDE : SW_SHOWNA);
+	SendMessageW(A.progress, PBM_SETPOS, (WPARAM)(percent < 0 ? 0 : clamp_int(percent, 0, 100)), 0);
+}
+
 static void create_controls(void)
 {
 	UI.parent = A.hwnd;
@@ -1894,6 +1948,9 @@ static void create_controls(void)
 	}
 	A.status = make_control(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 224, 626, 752, 40, ID_STATUS);
 	SetPropW(A.status, L"EN.note", (HANDLE)1);
+	A.progress = make_control(PROGRESS_CLASSW, L"", PBS_SMOOTH, 224, 664, 752, 6, 0);
+	SendMessageW(A.progress, PBM_SETRANGE32, 0, 100);
+	show_progress(-1);
 
 	/* Overview */
 	UI.create_page = PAGE_OVERVIEW;
@@ -2472,6 +2529,7 @@ static void poll_ptt(void)
 /* Remote control by the Stream Deck plugin. */
 static LRESULT on_remote(WPARAM command)
 {
+	A.remote_seen_at = GetTickCount64();
 	switch (command) {
 	case REMOTE_TOGGLE_MUTE:
 		set_muted(!A.muted);
@@ -2819,12 +2877,33 @@ static void on_tick(void)
 	}
 
 	/* Monitor */
-	if (A.monitor && !A.monitor_failed && en_monitor_state(A.monitor) == EN_ENGINE_FAILED) {
-		WCHAR err[256], text[320];
-		en_monitor_error(A.monitor, err, 256);
-		swprintf_s(text, 320, TR("Mithören geht nicht: %ls", "Listening does not work: %ls"), err);
-		set_status(text);
-		A.monitor_failed = TRUE;
+	if (A.monitor && !A.monitor_failed) {
+		const enum en_engine_state ms = en_monitor_state(A.monitor);
+		if (ms == EN_ENGINE_FAILED) {
+			A.monitor_failed = TRUE;
+			A.monitor_failed_at = GetTickCount64();
+			if (!A.monitor_complained) { /* once, not at every try */
+				WCHAR err[256], text[400];
+				en_monitor_error(A.monitor, err, 256);
+				swprintf_s(text, 400, TR("Mithören geht gerade nicht: %ls\r\nStartet von selbst wieder, sobald das Gerät da ist.",
+							 "Listening does not work right now: %ls\r\nStarts again by itself once the device is there."), err);
+				set_status(text);
+				A.monitor_complained = TRUE;
+			}
+		} else if (ms == EN_ENGINE_RUNNING && A.monitor_complained) {
+			A.monitor_complained = FALSE;
+			set_status(TR("Mithören läuft wieder.", "Listening works again."));
+			en_log(L"monitor running again");
+		}
+	}
+	if (A.monitor_failed && A.cfg.monitor && GetTickCount64() - A.monitor_failed_at >= RETRY_MS)
+		monitor_apply();
+
+	/* The Stream Deck (plugin) vanished while its push-to-talk key was
+	 * held: its release never arrives, so do not leave the mic open. */
+	if (A.ptt_remote && GetTickCount64() - A.remote_seen_at >= PTT_REMOTE_TIMEOUT_MS) {
+		en_log(L"Stream Deck plugin silent, push-to-talk released");
+		on_remote(REMOTE_PTT_UP);
 	}
 
 	/* Engine state */
@@ -2854,7 +2933,7 @@ static void on_tick(void)
 				en_engine_stop(A.engine);
 				A.engine = NULL;
 				/* Devices may have appeared or vanished. */
-				refresh_devices();
+				refresh_devices_if_changed();
 				engine_restart();
 				return;
 			}
@@ -2896,7 +2975,7 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 	case ID_CHANNEL_COMBO:
 		if (code == CBN_SELCHANGE) {
 			int sel = (int)SendMessageW(A.channel_combo, CB_GETCURSEL, 0, 0);
-			if (sel >= 0) {
+			if (sel >= 0 && (sel < EN_CHANNEL_FIRST || A.input_channels > 0)) {
 				A.cfg.input_channel = sel;
 				schedule_save();
 				engine_restart();
@@ -3004,6 +3083,7 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 			A.cfg.monitor = id == ID_TRAY_MONITOR ? !A.cfg.monitor
 							       : SendMessageW(A.monitor_check, BM_GETCHECK, 0, 0) == BST_CHECKED;
 			SendMessageW(A.monitor_check, BM_SETCHECK, A.cfg.monitor ? BST_CHECKED : BST_UNCHECKED, 0);
+			A.monitor_complained = FALSE;
 			monitor_apply();
 			schedule_save();
 		}
@@ -3015,6 +3095,7 @@ static LRESULT on_command(WPARAM wparam, LPARAM lparam)
 				A.cfg.monitor_id[0] = 0;
 			else
 				wcscpy_s(A.cfg.monitor_id, EN_DEV_ID_LEN, A.outputs.dev[sel - 1].id);
+			A.monitor_complained = FALSE;
 			if (A.cfg.monitor)
 				monitor_apply();
 			schedule_save();
@@ -3384,10 +3465,27 @@ static void start_update_check(BOOL manual)
 	CloseHandle(thread);
 }
 
+static void download_progress(int percent, void *context)
+{
+	(void)context;
+	PostMessageW(A.hwnd, WM_APP_PROGRESS, (WPARAM)percent, 0);
+}
+
+static void on_progress(int percent)
+{
+	WCHAR text[80];
+	percent = clamp_int(percent, 0, 100);
+	show_progress(percent);
+	swprintf_s(text, 80, percent >= 100 ? TR("Update geladen, wird geprüft ... %d %%", "Update downloaded, checking it ... %d %%")
+					    : TR("Lade Update ... %d %%", "Downloading update ... %d %%"), percent);
+	set_status(text);
+}
+
 static DWORD WINAPI update_download_proc(LPVOID param)
 {
 	struct download_job *job = param;
-	job->ok = en_update_download(&job->release, job->path, MAX_PATH, job->error, ARRAYSIZE(job->error));
+	job->ok = en_update_download(&job->release, job->path, MAX_PATH, job->error, ARRAYSIZE(job->error),
+				     download_progress, NULL);
 	if (!PostMessageW(A.hwnd, WM_APP_UPDATE_DOWNLOADED, 0, (LPARAM)job)) {
 		en_release_clear(&job->release);
 		free(job);
@@ -3422,13 +3520,14 @@ static void offer_update(void)
 		job->release.notes = _wcsdup(A.available.notes);
 	}
 	A.update_busy = TRUE;
-	set_status(TR("Lade Update ...", "Downloading update ..."));
+	on_progress(0);
 	show_version_state();
 	HANDLE thread = CreateThread(NULL, 0, update_download_proc, job, 0, NULL);
 	if (!thread) {
 		en_release_clear(&job->release);
 		free(job);
 		A.update_busy = FALSE;
+		show_progress(-1);
 		show_version_state();
 		return;
 	}
@@ -3492,6 +3591,7 @@ static void on_update_checked(struct update_job *job)
 static void on_update_downloaded(struct download_job *job)
 {
 	A.update_busy = FALSE;
+	show_progress(-1);
 
 	if (!job->ok) {
 		WCHAR text[400];
@@ -3827,6 +3927,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 		}
 		SetTimer(hwnd, TIMER_UPDATE_CHECK, FIRST_UPDATE_CHECK_MS, NULL);
 		return 0;
+	case WM_APP_PROGRESS:
+		on_progress((int)wparam);
+		return 0;
 	case WM_APP_UPDATE_CHECKED:
 		on_update_checked((struct update_job *)lparam);
 		return 0;
@@ -4157,7 +4260,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 		en_monitor_stop(A.monitor);
 	A.monitor = NULL;
 	en_play_stop();
-	en_core_free(A.core);
+	if (!en_audio_abandoned())
+		en_core_free(A.core);
 	free(A.test_samples);
 	if (A.font)
 		DeleteObject(A.font);

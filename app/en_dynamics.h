@@ -68,12 +68,15 @@ struct en_dyn {
 	/* compressor */
 	float comp_env; /* mean square */
 	float comp_att, comp_rel;
+	float comp_mix; /* 0 = off, 1 = on; glides, so switching does not click */
 
 	/* automatic level: speech level estimate (dB) and applied gain */
 	float agc_ms;       /* short-term mean square */
 	float agc_level_db; /* slow estimate of the speech level */
-	float agc_gain;     /* linear, smoothed */
+	float agc_gain;     /* linear, smoothed; glides back to 1 when off */
+	float agc_floor_db; /* background noise: follows the quietest moments */
 	size_t agc_count;
+	int agc_warmup; /* ms until the measurement has settled after a start */
 	float agc_ms_coef, agc_up, agc_down, agc_fast, agc_gain_coef;
 
 	/* limiter */
@@ -109,6 +112,9 @@ float en_dyn_agc_gain_db(const struct en_dyn *d);
 #define EN_DYN_AGC_MAX_BOOST_DB 20.0f
 #define EN_DYN_AGC_MAX_CUT_DB 15.0f
 #define EN_DYN_AGC_FLOOR_DB -55.0f /* quieter than this is a pause, not speech */
+#define EN_DYN_AGC_ABOVE_NOISE_DB 9.0f /* speech stands out this much from the background */
+#define EN_DYN_AGC_WARMUP_MS 150
+#define EN_DYN_AGC_FLOOR_RISE_DB 0.01f /* per ms: how fast the noise estimate creeps up */
 
 #ifdef __cplusplus
 }

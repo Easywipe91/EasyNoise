@@ -50,6 +50,26 @@ static float db(float v)
 	return 20.0f * log10f(v + 1e-12f);
 }
 
+/* Like speech: syllables, about four a second, with dips between them. */
+static void speech(float *x, size_t n, float amp)
+{
+	sine(x, n, amp, 220.0);
+	for (size_t i = 0; i < n; i++) {
+		const double e = sin(PI * 4.0 * (double)i / RATE);
+		x[i] *= (float)(e * e);
+	}
+}
+
+static void noise(float *x, size_t n, float level_db)
+{
+	static unsigned seed = 99;
+	const float a = powf(10.0f, level_db / 20.0f) * sqrtf(3.0f);
+	for (size_t i = 0; i < n; i++) {
+		seed = seed * 1103515245u + 12345u;
+		x[i] = ((float)((seed >> 9) & 0xffff) / 32768.0f - 1.0f) * a;
+	}
+}
+
 int main(void)
 {
 	const size_t n = (size_t)RATE; /* 1 s */
@@ -237,7 +257,7 @@ int main(void)
 	{
 		const size_t m = (size_t)(RATE * 8); /* 8 s */
 		float *y = malloc(m * sizeof(float));
-		const float amps[3] = {0.005f, 0.05f, 0.5f}; /* about -49, -29, -9 dBFS RMS */
+		const float amps[3] = {0.01f, 0.05f, 0.5f}; /* quiet, normal, loud */
 		for (int k = 0; k < 3; k++) {
 			en_dyn_init(&d, RATE);
 			en_dyn_default_settings(&s);
@@ -245,10 +265,11 @@ int main(void)
 			s.agc_target_db = -18.0f;
 			s.limiter = true;
 			en_dyn_configure(&d, &s);
-			sine(y, m, amps[k], 220.0);
+			speech(y, m, amps[k]);
 			en_dyn_process(&d, y, m);
 			float out = db(rms(y + m - (size_t)RATE, (size_t)RATE));
-			CHECK(fabsf(out - (-18.0f)) < 3.0f || (k == 0 && out > -18.0f - 12.0f),
+			/* The mean over syllables and dips is 4 dB below the talking level. */
+			CHECK(fabsf(out - (-22.0f)) < 2.5f || (k == 0 && out > -18.0f - 12.0f),
 			      "agc: %g dBFS in -> %g dBFS out", db(amps[k] / sqrtf(2.0f)), out);
 			CHECK(peak(y, m) <= 0.9f, "agc: no clipping, peak %g", peak(y, m));
 		}
@@ -263,7 +284,7 @@ int main(void)
 		s.agc = true;
 		s.limiter = false;
 		en_dyn_configure(&d, &s);
-		sine(y, (size_t)RATE * 3, 0.1f, 220.0); /* -23 dBFS */
+		speech(y, (size_t)RATE * 3, 0.12f); /* -23 dBFS */
 		unsigned seed = 7;
 		for (size_t i = (size_t)RATE * 3; i < m; i++) {
 			seed = seed * 1103515245u + 12345u;
@@ -279,8 +300,8 @@ int main(void)
 		/* A sudden shout is pulled down within a fraction of a second. */
 		en_dyn_init(&d, RATE);
 		en_dyn_configure(&d, &s);
-		sine(y, (size_t)RATE * 4, 0.02f, 220.0); /* -37 dBFS, quiet talker */
-		sine(y + (size_t)RATE * 4, (size_t)RATE, 0.7f, 220.0);
+		speech(y, (size_t)RATE * 4, 0.02f); /* -37 dBFS, quiet talker */
+		speech(y + (size_t)RATE * 4, (size_t)RATE, 0.7f);
 		en_dyn_process(&d, y, (size_t)RATE * 5);
 		float shout = db(rms(y + (size_t)RATE * 4 + (size_t)(RATE * 0.4), (size_t)(RATE * 0.6)));
 		CHECK(shout < -6.0f, "agc: shout after quiet talk at %g dBFS", shout);
@@ -291,6 +312,60 @@ int main(void)
 		s.limiter = false;
 		en_dyn_configure(&d, &s);
 		CHECK(en_dyn_agc_gain_db(&d) == 0.0f, "agc off: 0 dB");
+		/* Steady background noise is not speech, whatever its level. */
+		const float levels[4] = {-60.0f, -52.0f, -48.0f, -42.0f};
+		for (int k = 0; k < 4; k++) {
+			en_dyn_init(&d, RATE);
+			en_dyn_default_settings(&s);
+			s.agc = true;
+			en_dyn_configure(&d, &s);
+			noise(y, m, levels[k]);
+			en_dyn_process(&d, y, m);
+			float o = db(rms(y + m - (size_t)RATE, (size_t)RATE));
+			CHECK(fabsf(o - levels[k]) < 2.0f, "agc: noise %g dBFS stays, got %g", levels[k], o);
+		}
+		/* Noise that is there all the time, and speech on top. */
+		{
+			float *z = malloc(m * sizeof(float));
+			en_dyn_init(&d, RATE);
+			en_dyn_configure(&d, &s);
+			speech(y, m, 0.05f);
+			noise(z, m, -50.0f);
+			for (size_t i = 0; i < m; i++)
+				y[i] += z[i];
+			en_dyn_process(&d, y, m);
+			float g1 = en_dyn_agc_gain_db(&d);
+			CHECK(g1 > 8.0f, "agc: speech in noise is still raised, %g dB", g1);
+			noise(y, m, -50.0f);
+			en_dyn_process(&d, y, m);
+			float g2 = en_dyn_agc_gain_db(&d);
+			CHECK(fabsf(g2 - g1) < 3.0f, "agc: held in a noisy pause, %g -> %g dB", g1, g2);
+			free(z);
+		}
+
+		/* Switching glides: no step in a constant signal. */
+		for (int k = 0; k < 2; k++) {
+			en_dyn_init(&d, RATE);
+			en_dyn_default_settings(&s);
+			s.limiter = false;
+			s.agc = k == 0;
+			s.comp = k == 1;
+			s.comp_makeup_db = 18.0f;
+			en_dyn_configure(&d, &s);
+			speech(y, m, 0.02f);
+			en_dyn_process(&d, y, m);
+			for (size_t i = 0; i < 48000; i++)
+				y[i] = 0.02f;
+			en_dyn_process(&d, y, 24000);
+			s.agc = s.comp = false;
+			en_dyn_configure(&d, &s);
+			en_dyn_process(&d, y + 24000, 24000);
+			float step = 0.0f;
+			for (size_t i = 23000; i < 48000; i++)
+				step = fmaxf(step, fabsf(y[i] - y[i - 1]));
+			CHECK(y[23000] > 0.05f && step < 0.001f, "switching off glides: from %g, step %g", y[23000], step);
+			CHECK(y[47999] == 0.02f, "exactly unchanged afterwards");
+		}
 		free(y);
 	}
 

@@ -71,6 +71,7 @@ static int g_key_count;
 static CRITICAL_SECTION g_lock; /* g_keys and sending */
 static HINTERNET g_ws;
 static volatile LONG g_closed;
+static volatile LONG g_ptt_held; /* our push-to-talk key is down */
 static FILE *g_log;
 
 static void logf_(const char *fmt, ...)
@@ -154,6 +155,14 @@ static LRESULT remote(WPARAM command)
 	if (!SendMessageTimeoutW(w, WM_APP_REMOTE, command, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, &result))
 		return 0;
 	return (LRESULT)result;
+}
+
+/* The push-to-talk key is up - or can no longer tell us (its page was
+ * switched away, Stream Deck closes): never leave the microphone open. */
+static void release_ptt(void)
+{
+	if (InterlockedExchange(&g_ptt_held, 0))
+		remote(REMOTE_PTT_UP);
 }
 
 /* Starts EasyNoise (in the tray) if it is installed but not running. */
@@ -254,6 +263,8 @@ static void on_event(const char *json)
 		LeaveCriticalSection(&g_lock);
 		refresh_keys(FALSE);
 	} else if (strcmp(ev.event, "willDisappear") == 0) {
+		if (kind == KIND_PTT)
+			release_ptt();
 		EnterCriticalSection(&g_lock);
 		for (int i = 0; i < g_key_count; i++) {
 			if (strcmp(g_keys[i].context, ev.context) == 0) {
@@ -267,9 +278,12 @@ static void on_event(const char *json)
 						  REMOTE_NEXT_PRESET, REMOTE_TOGGLE_VOICEFX, 0, REMOTE_PITCH_UP, REMOTE_PITCH_DOWN};
 		const WPARAM command =
 			kind == KIND_VOICE ? (WPARAM)(REMOTE_VOICE_FIRST + voice_of(ev.action)) : commands[kind];
+		if (kind == KIND_PTT)
+			InterlockedExchange(&g_ptt_held, 1);
 		LRESULT st = remote(command);
 		if (!(st & STATE_ALIVE)) {
 			/* Not running: start it; the key shows a warning. */
+			InterlockedExchange(&g_ptt_held, 0);
 			start_easynoise();
 			send_context_event("showAlert", ev.context);
 			return;
@@ -278,6 +292,7 @@ static void on_event(const char *json)
 			send_context_event("showOk", ev.context);
 		refresh_keys(FALSE);
 	} else if (strcmp(ev.event, "keyUp") == 0 && kind == KIND_PTT) {
+		InterlockedExchange(&g_ptt_held, 0);
 		remote(REMOTE_PTT_UP);
 		refresh_keys(FALSE);
 	} else if (strcmp(ev.event, "systemDidWakeUp") == 0) {
@@ -439,6 +454,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 		}
 	}
 
+	release_ptt();
 	WinHttpWebSocketClose(g_ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, NULL, 0);
 	WaitForSingleObject(receiver, 2000);
 	CloseHandle(receiver);

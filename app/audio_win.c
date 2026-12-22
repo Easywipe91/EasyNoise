@@ -167,6 +167,7 @@ struct en_engine {
 	int input_channel;
 
 	HANDLE stop_event;
+	volatile LONG stopping; /* set before stop_event: touch the core no more */
 	HANDLE capture_thread;
 	HANDLE render_thread;
 
@@ -175,13 +176,42 @@ struct en_engine {
 	volatile LONG low_latency;
 	volatile LONG device_latency_ms;
 	volatile LONG capture_period_ms;
+	volatile LONG failing;
 	volatile LONG failed;
 	WCHAR error[256];
 };
 
+/* How long to wait for an audio thread that should end. Normally it takes
+ * milliseconds; only a driver that hangs needs longer. */
+#define STOP_WAIT_MS 3000
+
+static volatile LONG g_abandoned;
+
+BOOL en_audio_abandoned(void)
+{
+	return g_abandoned != 0;
+}
+
+/* Asks the threads to end. FALSE: a driver hangs; then the caller must leave
+ * the memory the thread still uses alone (it is given up on purpose). */
+static BOOL stop_threads(struct en_engine *e, HANDLE *threads, DWORD count)
+{
+	InterlockedExchange(&e->stopping, 1);
+	SetEvent(e->stop_event);
+	const DWORD w = WaitForMultipleObjects(count, threads, TRUE, STOP_WAIT_MS);
+	for (DWORD i = 0; i < count; i++)
+		CloseHandle(threads[i]);
+	if (w == WAIT_TIMEOUT || w == WAIT_FAILED) {
+		InterlockedExchange(&g_abandoned, 1);
+		en_log(L"an audio driver does not respond, leaving its stream behind");
+		return FALSE;
+	}
+	return TRUE;
+}
+
 static void engine_fail(struct en_engine *e, const WCHAR *what, HRESULT hr)
 {
-	if (InterlockedCompareExchange(&e->failed, 2, 0) == 0) {
+	if (InterlockedCompareExchange(&e->failing, 1, 0) == 0) {
 		const WCHAR *hint = L"";
 		if (hr == (HRESULT)0x88890004) /* AUDCLNT_E_DEVICE_INVALIDATED */
 			hint = L" (Gerät getrennt)";
@@ -193,6 +223,7 @@ static void engine_fail(struct en_engine *e, const WCHAR *what, HRESULT hr)
 			hint = L" (Gerät nicht verfügbar oder Zugriff verweigert - Mikrofon-Datenschutz?)";
 		swprintf_s(e->error, 256, L"%ls: 0x%08X%ls", what, (unsigned)hr, hint);
 		en_log(L"engine failure: %ls", e->error);
+		InterlockedExchange(&e->failed, 1); /* now the text is complete */
 	}
 	SetEvent(e->stop_event);
 }
@@ -432,6 +463,8 @@ static DWORD WINAPI capture_proc(LPVOID param)
 					}
 				}
 			}
+			if (e->stopping)
+				goto stop_loop;
 			en_core_push(e->core, mono, frames);
 
 			IAudioCaptureClient_ReleaseBuffer(capture, frames);
@@ -547,6 +580,8 @@ static DWORD WINAPI render_proc(LPVOID param)
 			break;
 		}
 
+		if (e->stopping)
+			break;
 		en_core_pull(e->core, mono, frames);
 		float *out = (float *)data;
 		const UINT nch = s.channels;
@@ -595,15 +630,9 @@ en_engine_t *en_engine_start(en_core_t *core, const WCHAR *input_id, const WCHAR
 	e->render_thread = CreateThread(NULL, 0, render_proc, e, 0, NULL);
 	e->capture_thread = CreateThread(NULL, 0, capture_proc, e, 0, NULL);
 	if (!e->render_thread || !e->capture_thread) {
-		SetEvent(e->stop_event);
-		if (e->render_thread) {
-			WaitForSingleObject(e->render_thread, 5000);
-			CloseHandle(e->render_thread);
-		}
-		if (e->capture_thread) {
-			WaitForSingleObject(e->capture_thread, 5000);
-			CloseHandle(e->capture_thread);
-		}
+		HANDLE one = e->render_thread ? e->render_thread : e->capture_thread;
+		if (one && !stop_threads(e, &one, 1))
+			return NULL;
 		CloseHandle(e->stop_event);
 		free(e);
 		return NULL;
@@ -646,11 +675,9 @@ void en_engine_stop(en_engine_t *e)
 {
 	if (!e)
 		return;
-	SetEvent(e->stop_event);
 	HANDLE threads[2] = {e->capture_thread, e->render_thread};
-	WaitForMultipleObjects(2, threads, TRUE, 10000);
-	CloseHandle(e->capture_thread);
-	CloseHandle(e->render_thread);
+	if (!stop_threads(e, threads, 2))
+		return;
 	CloseHandle(e->stop_event);
 	free(e);
 }
@@ -761,11 +788,8 @@ void en_play_stop(void)
 	if (!pl)
 		return;
 	g_player = NULL;
-	SetEvent(pl->e.stop_event);
-	if (pl->thread) {
-		WaitForSingleObject(pl->thread, 5000);
-		CloseHandle(pl->thread);
-	}
+	if (!stop_threads(&pl->e, &pl->thread, 1))
+		return;
 	CloseHandle(pl->e.stop_event);
 	free(pl->samples);
 	free(pl);
@@ -869,6 +893,8 @@ static DWORD WINAPI monitor_proc(LPVOID param)
 		engine_fail(e, L"Speicher", E_OUTOFMEMORY);
 		goto done;
 	}
+	if (e->stopping)
+		goto done;
 	en_core_set_monitor(e->core, true);
 	hr = IAudioClient_Start(s.client);
 	if (FAILED(hr)) {
@@ -904,6 +930,8 @@ static DWORD WINAPI monitor_proc(LPVOID param)
 			engine_fail(e, L"Mithören", hr);
 			break;
 		}
+		if (e->stopping)
+			break;
 		en_core_monitor_pull(e->core, mono, frames);
 		float *out = (float *)data;
 		const UINT nch = s.channels;
@@ -914,7 +942,10 @@ static DWORD WINAPI monitor_proc(LPVOID param)
 	}
 
 done:
-	en_core_set_monitor(e->core, false);
+	/* When stopped from outside, en_monitor_stop() does this: a new
+	 * monitor may be running by now. */
+	if (!e->stopping)
+		en_core_set_monitor(e->core, false);
 	InterlockedExchange(&m->running, 0);
 	if (render)
 		IAudioRenderClient_Release(render);
@@ -972,9 +1003,10 @@ void en_monitor_stop(en_monitor_t *m)
 {
 	if (!m)
 		return;
-	SetEvent(m->e.stop_event);
-	WaitForSingleObject(m->thread, 10000);
-	CloseHandle(m->thread);
+	const BOOL ended = stop_threads(&m->e, &m->thread, 1);
+	en_core_set_monitor(m->e.core, false);
+	if (!ended)
+		return;
 	CloseHandle(m->e.stop_event);
 	free(m);
 }

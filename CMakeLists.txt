@@ -100,7 +100,11 @@ if(WIN32)
   add_custom_target(easynoise-df-static DEPENDS "${_df_static_library}")
 
   # Stream Deck plugin: a small separate exe that remote-controls EasyNoise.
-  add_executable(easynoise-deck WIN32 streamdeck/deck_main.c streamdeck/deck_proto.c streamdeck/deck_proto.h)
+  add_executable(easynoise-deck WIN32 streamdeck/deck_main.c streamdeck/deck_proto.c streamdeck/deck_proto.h
+                 streamdeck/deck.rc streamdeck/deck.manifest)
+  # Who made it and what it is, visible in the file's properties.
+  configure_file(app/version.h.in "${CMAKE_CURRENT_BINARY_DIR}/app/version.h" @ONLY)
+  target_include_directories(easynoise-deck PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app")
   target_link_libraries(easynoise-deck PRIVATE winhttp shell32 advapi32 user32)
   set_target_properties(
     easynoise-deck

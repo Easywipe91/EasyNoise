@@ -91,8 +91,10 @@ static void set_error(WCHAR *error, size_t chars, const WCHAR *format, ...)
 typedef BOOL (*http_sink)(void *context, const BYTE *data, DWORD length);
 
 /* GET with redirects. Returns the HTTP status (0 if the request failed) and
- * the Windows error in *win_error. */
-static DWORD http_get(const WCHAR *url, const WCHAR *accept, http_sink sink, void *context, DWORD *win_error)
+ * the Windows error in *win_error. progress (may be NULL) hears each new
+ * percentage, if the server says how much is coming. */
+static DWORD http_get(const WCHAR *url, const WCHAR *accept, http_sink sink, void *context, DWORD *win_error,
+		      en_progress_fn progress, void *progress_context)
 {
 	DWORD status = 0;
 	HINTERNET session = NULL, connection = NULL, request = NULL;
@@ -158,6 +160,14 @@ static DWORD http_get(const WCHAR *url, const WCHAR *accept, http_sink sink, voi
 	if (status != 200)
 		goto done;
 
+	DWORD total = 0;
+	unsigned long long received = 0;
+	int last_percent = -1;
+	size = sizeof(total);
+	if (!progress || !WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+					      WINHTTP_HEADER_NAME_BY_INDEX, &total, &size, WINHTTP_NO_HEADER_INDEX))
+		total = 0;
+
 	for (;;) {
 		DWORD available = 0;
 		if (!WinHttpQueryDataAvailable(request, &available)) {
@@ -183,6 +193,14 @@ static DWORD http_get(const WCHAR *url, const WCHAR *accept, http_sink sink, voi
 			*win_error = ERROR_WRITE_FAULT;
 			status = 0;
 			break;
+		}
+		received += got;
+		if (total) {
+			const int percent = received >= total ? 100 : (int)(received * 100 / total);
+			if (percent != last_percent) {
+				last_percent = percent;
+				progress(percent, progress_context);
+			}
 		}
 	}
 
@@ -269,7 +287,7 @@ BOOL en_update_check(struct en_release *release, WCHAR *error, size_t error_char
 
 	memset(release, 0, sizeof(*release));
 
-	DWORD status = http_get(LATEST_URL, L"application/vnd.github+json", buffer_sink, &body, &win_error);
+	DWORD status = http_get(LATEST_URL, L"application/vnd.github+json", buffer_sink, &body, &win_error, NULL, NULL);
 	if (status != 200) {
 		if (status == 404)
 			set_error(error, error_chars, L"Kein Release gefunden (HTTP 404)");
@@ -427,7 +445,7 @@ BOOL en_download_verified(const WCHAR *url, const WCHAR *path, const WCHAR *sha2
 		set_error(error, error_chars, L"Kein Schreibzugriff (Fehler %lu)", GetLastError());
 		return FALSE;
 	}
-	DWORD status = http_get(url, L"application/octet-stream", file_sink_write, &sink, &win_error);
+	DWORD status = http_get(url, L"application/octet-stream", file_sink_write, &sink, &win_error, NULL, NULL);
 	CloseHandle(sink.file);
 	if (status != 200) {
 		DeleteFileW(part);
@@ -449,7 +467,7 @@ BOOL en_download_verified(const WCHAR *url, const WCHAR *path, const WCHAR *sha2
 }
 
 BOOL en_update_download(const struct en_release *release, WCHAR *path, size_t path_chars, WCHAR *error,
-			size_t error_chars)
+			size_t error_chars, en_progress_fn progress, void *progress_context)
 {
 	WCHAR exe[MAX_PATH];
 	struct file_sink sink = {INVALID_HANDLE_VALUE, 0};
@@ -477,7 +495,8 @@ BOOL en_update_download(const struct en_release *release, WCHAR *path, size_t pa
 		return FALSE;
 	}
 
-	DWORD status = http_get(release->exe_url, L"application/octet-stream", file_sink_write, &sink, &win_error);
+	DWORD status = http_get(release->exe_url, L"application/octet-stream", file_sink_write, &sink, &win_error, progress,
+				progress_context);
 	CloseHandle(sink.file);
 	if (status != 200) {
 		set_error(error, error_chars, L"Download fehlgeschlagen (HTTP %lu, Fehler %lu)", status, win_error);
@@ -505,7 +524,7 @@ BOOL en_update_download(const struct en_release *release, WCHAR *path, size_t pa
 	}
 
 	/* Checksum from the release. */
-	status = http_get(release->checksum_url, L"application/octet-stream", buffer_sink, &sum, &win_error);
+	status = http_get(release->checksum_url, L"application/octet-stream", buffer_sink, &sum, &win_error, NULL, NULL);
 	if (status != 200 || !sum.data || sum.size < 64) {
 		set_error(error, error_chars, L"Prüfsumme nicht abrufbar (HTTP %lu)", status);
 		goto done;

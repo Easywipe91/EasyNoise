@@ -183,6 +183,33 @@ int main(void)
 	CHECK(maxstep < 0.03f, "no clicks, max step %f", maxstep);
 	CHECK(memcmp(x + 30000, ref + 30000, 18000 * sizeof(float)) == 0, "untouched again after the fade");
 
+	/* Back to an effect after another one: no leftovers of its last use. */
+	{
+		const int fx[] = {EN_VFX_ECHO, EN_VFX_HALL, EN_VFX_CHOIR, EN_VFX_GHOST, EN_VFX_ROBOT};
+		for (size_t k = 0; k < sizeof(fx) / sizeof(fx[0]); k++) {
+			en_vfx_reset(&v);
+			s.enabled = true;
+			s.pitch = 0;
+			s.effect = fx[k];
+			en_vfx_configure(&v, &s);
+			for (size_t i = 0; i < n; i++)
+				x[i] = 0.3f * sinf((float)i * 0.03f);
+			en_vfx_process(&v, x, n);
+			s.effect = EN_VFX_RADIO;
+			en_vfx_configure(&v, &s);
+			memset(x, 0, n * sizeof(float));
+			en_vfx_process(&v, x, n);
+			s.effect = fx[k];
+			en_vfx_configure(&v, &s);
+			memset(x, 0, n * sizeof(float));
+			en_vfx_process(&v, x, n);
+			float p = 0.0f;
+			for (size_t i = 0; i < n; i++)
+				p = fmaxf(p, fabsf(x[i]));
+			CHECK(p < 1e-4f, "effect %d comes back clean, peak %f", fx[k], p);
+		}
+	}
+
 	/* Bad input and settings. */
 	s.enabled = true;
 	s.pitch = 99;
