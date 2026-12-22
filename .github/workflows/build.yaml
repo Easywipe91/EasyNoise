@@ -395,16 +395,16 @@ jobs:
           Remote 3 | Out-Null
 
           # Stream Deck quits: the plugin follows.
-          $ws.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'bye', $none).Wait(3000) | Out-Null
+          $ws.CloseOutputAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'bye', $none).Wait(3000) | Out-Null
           if (-not $plugin.WaitForExit(5000)) { $plugin.Kill(); throw 'the plugin keeps running after Stream Deck closed' }
-          $listener.Stop()
-          Stop-Process -Id $app.Id -Force
-          $log = Join-Path $env:APPDATA 'EasyNoise\streamdeck.log'
-          if (Test-Path $log) { Get-Content $log }
           # No plugin any more, key held: the app lets go by itself.
           Remote 2 | Out-Null
           Start-Sleep -Milliseconds 3500
           if ((Remote 0) -band 16) { throw 'push-to-talk stays held without the plugin' }
+          $listener.Stop()
+          Stop-Process -Id $app.Id -Force
+          $log = Join-Path $env:APPDATA 'EasyNoise\streamdeck.log'
+          if (Test-Path $log) { Get-Content $log }
           Write-Host 'Stream Deck plugin OK'
 
       - name: Screenshot of the app
