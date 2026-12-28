@@ -49,13 +49,16 @@ enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_
 #define REMOTE_PITCH_UP 7
 #define REMOTE_PITCH_DOWN 8
 #define STATE_PITCH_SHIFT 16
+#define REMOTE_BLEEP_DOWN 9
+#define REMOTE_BLEEP_UP 10
+#define STATE_BLEEP 64
 
 /* Same order as g_voices in app/main_win.c. */
 static const char *const voice_ids[] = {"monster", "deep", "high", "robot", "radio", "hall", "echo", "vocoder", "choir", "ghost"};
 #define VOICE_COUNT ((int)(sizeof(voice_ids) / sizeof(voice_ids[0])))
 
 #define ACTION_PREFIX "com.easywipe91.easynoise."
-enum kind { KIND_NONE, KIND_MUTE, KIND_PTT, KIND_FILTER, KIND_PRESET, KIND_VOICEFX, KIND_VOICE, KIND_PITCH_UP, KIND_PITCH_DOWN };
+enum kind { KIND_NONE, KIND_MUTE, KIND_PTT, KIND_FILTER, KIND_PRESET, KIND_VOICEFX, KIND_VOICE, KIND_PITCH_UP, KIND_PITCH_DOWN, KIND_BLEEP };
 
 #define MAX_KEYS 128
 
@@ -72,6 +75,8 @@ static CRITICAL_SECTION g_lock; /* g_keys and sending */
 static HINTERNET g_ws;
 static volatile LONG g_closed;
 static volatile LONG g_ptt_held; /* our push-to-talk key is down */
+static volatile LONG g_bleep_held; /* our censor key is down */
+static volatile LONG g_ptt_up_lost, g_bleep_up_lost; /* EasyNoise did not answer the release: say it again */
 static FILE *g_log;
 
 static void logf_(const char *fmt, ...)
@@ -124,6 +129,8 @@ static enum kind kind_of(const char *action)
 		return KIND_PITCH_UP;
 	if (strcmp(action, "pitchdown") == 0)
 		return KIND_PITCH_DOWN;
+	if (strcmp(action, "bleep") == 0)
+		return KIND_BLEEP;
 	return KIND_NONE;
 }
 
@@ -161,8 +168,23 @@ static LRESULT remote(WPARAM command)
  * switched away, Stream Deck closes): never leave the microphone open. */
 static void release_ptt(void)
 {
-	if (InterlockedExchange(&g_ptt_held, 0))
-		remote(REMOTE_PTT_UP);
+	if (InterlockedExchange(&g_ptt_held, 0) && !(remote(REMOTE_PTT_UP) & STATE_ALIVE))
+		InterlockedExchange(&g_ptt_up_lost, 1);
+}
+
+/* The same for the censor key: never leave the tone on. */
+static void release_bleep(void)
+{
+	if (InterlockedExchange(&g_bleep_held, 0) && !(remote(REMOTE_BLEEP_UP) & STATE_ALIVE))
+		InterlockedExchange(&g_bleep_up_lost, 1);
+}
+
+static void repeat_lost_releases(void)
+{
+	if (g_ptt_up_lost && (g_ptt_held || (remote(REMOTE_PTT_UP) & STATE_ALIVE)))
+		InterlockedExchange(&g_ptt_up_lost, 0);
+	if (g_bleep_up_lost && (g_bleep_held || (remote(REMOTE_BLEEP_UP) & STATE_ALIVE)))
+		InterlockedExchange(&g_bleep_up_lost, 0);
 }
 
 /* Starts EasyNoise (in the tray) if it is installed but not running. */
@@ -187,6 +209,8 @@ static int wanted_state(enum kind kind, int voice, LRESULT st)
 		return (st & STATE_MUTED) ? 1 : 0;
 	case KIND_PTT:
 		return (st & STATE_TALKING) ? 1 : 0;
+	case KIND_BLEEP:
+		return (st & STATE_BLEEP) ? 1 : 0;
 	case KIND_FILTER:
 		return (st & STATE_FILTER) ? 0 : 1;
 	case KIND_VOICEFX:
@@ -265,6 +289,8 @@ static void on_event(const char *json)
 	} else if (strcmp(ev.event, "willDisappear") == 0) {
 		if (kind == KIND_PTT)
 			release_ptt();
+		else if (kind == KIND_BLEEP)
+			release_bleep();
 		EnterCriticalSection(&g_lock);
 		for (int i = 0; i < g_key_count; i++) {
 			if (strcmp(g_keys[i].context, ev.context) == 0) {
@@ -275,15 +301,21 @@ static void on_event(const char *json)
 		LeaveCriticalSection(&g_lock);
 	} else if (strcmp(ev.event, "keyDown") == 0 && kind != KIND_NONE) {
 		static const WPARAM commands[] = {0, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_TOGGLE_FILTER,
-						  REMOTE_NEXT_PRESET, REMOTE_TOGGLE_VOICEFX, 0, REMOTE_PITCH_UP, REMOTE_PITCH_DOWN};
+						  REMOTE_NEXT_PRESET, REMOTE_TOGGLE_VOICEFX, 0, REMOTE_PITCH_UP, REMOTE_PITCH_DOWN,
+						  REMOTE_BLEEP_DOWN};
 		const WPARAM command =
 			kind == KIND_VOICE ? (WPARAM)(REMOTE_VOICE_FIRST + voice_of(ev.action)) : commands[kind];
 		if (kind == KIND_PTT)
 			InterlockedExchange(&g_ptt_held, 1);
+		else if (kind == KIND_BLEEP)
+			InterlockedExchange(&g_bleep_held, 1);
 		LRESULT st = remote(command);
 		if (!(st & STATE_ALIVE)) {
 			/* Not running: start it; the key shows a warning. */
-			InterlockedExchange(&g_ptt_held, 0);
+			if (kind == KIND_PTT && InterlockedExchange(&g_ptt_held, 0))
+				InterlockedExchange(&g_ptt_up_lost, 1);
+			if (kind == KIND_BLEEP && InterlockedExchange(&g_bleep_held, 0))
+				InterlockedExchange(&g_bleep_up_lost, 1);
 			start_easynoise();
 			send_context_event("showAlert", ev.context);
 			return;
@@ -292,8 +324,10 @@ static void on_event(const char *json)
 			send_context_event("showOk", ev.context);
 		refresh_keys(FALSE);
 	} else if (strcmp(ev.event, "keyUp") == 0 && kind == KIND_PTT) {
-		InterlockedExchange(&g_ptt_held, 0);
-		remote(REMOTE_PTT_UP);
+		release_ptt();
+		refresh_keys(FALSE);
+	} else if (strcmp(ev.event, "keyUp") == 0 && kind == KIND_BLEEP) {
+		release_bleep();
 		refresh_keys(FALSE);
 	} else if (strcmp(ev.event, "systemDidWakeUp") == 0) {
 		refresh_keys(TRUE);
@@ -441,6 +475,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 	/* Follow EasyNoise's state (it can also be changed by its own hotkey,
 	 * tray menu or window). */
 	for (unsigned tick = 1; !g_closed; tick++) {
+		repeat_lost_releases();
 		refresh_keys(FALSE);
 		if (WaitForSingleObject(receiver, 250) == WAIT_OBJECT_0)
 			break;
@@ -455,6 +490,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR command_line, int 
 	}
 
 	release_ptt();
+	release_bleep();
 	WinHttpWebSocketClose(g_ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, NULL, 0);
 	WaitForSingleObject(receiver, 2000);
 	CloseHandle(receiver);

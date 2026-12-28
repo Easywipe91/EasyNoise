@@ -631,6 +631,96 @@ static void test_monitor_and_latency(void)
 	}
 }
 
+/* Strength of one frequency in a signal (amplitude). */
+static float tone_level(const float *x, size_t n, double hz)
+{
+	double re = 0.0, im = 0.0;
+	for (size_t i = 0; i < n; i++) {
+		const double a = 2.0 * 3.14159265358979 * hz * (double)i / 48000.0;
+		re += x[i] * cos(a);
+		im += x[i] * sin(a);
+	}
+	return (float)(2.0 * sqrt(re * re + im * im) / (double)n);
+}
+
+static float *bleep_run(int effect, float word, bool press, bool muted)
+{
+	en_core_t *core = en_core_create();
+	struct en_core_params p;
+	en_core_default_params(&p);
+	p.vfx.enabled = effect != EN_VFX_NONE;
+	p.vfx.effect = effect;
+	p.muted = muted;
+	en_core_set_params(core, &p);
+	en_core_reset(core);
+	float *out = calloc(480 * 300, sizeof(float));
+	float buf[480];
+	for (size_t f = 0; f < 300; f++) {
+		const bool held = f >= 100 && f < 150;
+		if (press && (f == 100 || f == 150)) {
+			p.bleep = held;
+			en_core_set_params(core, &p);
+		}
+		for (size_t i = 0; i < 480; i++) {
+			const double t = (double)(f * 480 + i) / 48000.0;
+			buf[i] = held ? word * (float)sin(2.0 * 3.14159265358979 * 700.0 * t)
+				      : 0.2f * (float)sin(2.0 * 3.14159265358979 * 300.0 * t);
+		}
+		en_core_push(core, buf, 480);
+		en_core_pull(core, out + f * 480, 480);
+	}
+	en_core_free(core);
+	return out;
+}
+
+static float max_diff(const float *a, const float *b, size_t n)
+{
+	float m = 0.0f;
+	for (size_t i = 0; i < n; i++)
+		m = fmaxf(m, fabsf(a[i] - b[i]));
+	return m;
+}
+
+/* Censor tone: whatever is said while the key is held leaves no trace in the
+ * output, not even as an echo: it sounds the same as if nothing was said. */
+static void test_bleep(void)
+{
+	const size_t n = 480 * 300;
+	const int fx[] = {EN_VFX_NONE, EN_VFX_ECHO, EN_VFX_HALL, EN_VFX_CHOIR};
+	for (size_t k = 0; k < sizeof(fx) / sizeof(fx[0]); k++) {
+		float *word = bleep_run(fx[k], 0.3f, true, false);
+		float *silent = bleep_run(fx[k], 0.0f, true, false);
+		float *open = bleep_run(fx[k], 0.3f, false, false);
+		float *open_silent = bleep_run(fx[k], 0.0f, false, false);
+		CHECK(max_diff(open, open_silent, n) > 0.1f, "effect %d: without the key the word is heard", fx[k]);
+		const float leak = max_diff(word, silent, n);
+		CHECK(leak < 1e-4f, "effect %d: the word never gets out, %g", fx[k], leak);
+		CHECK(tone_level(word + 480 * 115, 480 * 30, 1000.0) > 0.19f, "effect %d: tone is there", fx[k]);
+		CHECK(tone_level(word + 480 * 200, 480 * 50, 1000.0) < 0.003f, "effect %d: tone ends", fx[k]);
+		float back = 0.0f;
+		for (size_t i = 480 * 200; i < n; i++)
+			back = fmaxf(back, fabsf(word[i]));
+		CHECK(back > 0.08f, "effect %d: voice is back, %g", fx[k], back);
+		if (fx[k] == EN_VFX_NONE) {
+			float jump = 0.0f;
+			for (size_t i = 480 * 20; i < n; i++)
+				jump = fmaxf(jump, fabsf(word[i] - word[i - 1]));
+			CHECK(jump < 0.06f, "no clicks, step %g", jump);
+		}
+		free(word);
+		free(silent);
+		free(open);
+		free(open_silent);
+	}
+	/* Muted wins: no tone. */
+	float *m = bleep_run(EN_VFX_NONE, 0.3f, true, true);
+	float pk = 0.0f;
+	for (size_t i = 0; i < n; i++)
+		pk = fmaxf(pk, fabsf(m[i]));
+	CHECK(pk == 0.0f, "muted: no tone, %g", pk);
+	free(m);
+}
+
 int main(void)
 {
 	test_basic();
@@ -643,6 +733,7 @@ int main(void)
 	test_engine_failure_and_bad_input();
 	test_mute_record_render();
 	test_monitor_and_latency();
+	test_bleep();
 
 	printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;

@@ -383,6 +383,22 @@ jobs:
           $m = Receive
           Expect $m '"event":"showOk","context":"K4"' 'preset key not confirmed'
 
+          # Censor key: tone while held, off when released or when it vanishes.
+          Send '{"action":"com.easywipe91.easynoise.bleep","event":"willAppear","context":"K9","payload":{"state":0}}'
+          if ((Remote 0) -band 64) { throw 'censor tone on at start' }
+          Send '{"action":"com.easywipe91.easynoise.bleep","event":"keyDown","context":"K9","payload":{"state":0}}'
+          $m = Collect 600
+          Expect $m '"context":"K9","payload":\{"state":1\}' 'censor key not lit'
+          if (((Remote 0) -band 64) -eq 0) { throw 'censor tone not on' }
+          Send '{"action":"com.easywipe91.easynoise.bleep","event":"keyUp","context":"K9","payload":{"state":1}}'
+          $m = Collect 600
+          Expect $m '"context":"K9","payload":\{"state":0\}' 'censor key still lit'
+          if ((Remote 0) -band 64) { throw 'censor tone still on' }
+          Send '{"action":"com.easywipe91.easynoise.bleep","event":"keyDown","context":"K9","payload":{"state":0}}'
+          Send '{"action":"com.easywipe91.easynoise.bleep","event":"willDisappear","context":"K9","payload":{"state":0}}'
+          $m = Collect 600
+          if ((Remote 0) -band 64) { throw 'censor tone stays on after its key disappeared' }
+
           # Stream Deck dies while push-to-talk is held: no open microphone.
           Send '{"action":"com.easywipe91.easynoise.ptt","event":"keyDown","context":"K2","payload":{"state":0}}'
           Start-Sleep -Milliseconds 300
@@ -399,7 +415,9 @@ jobs:
           if (-not $plugin.WaitForExit(5000)) { $plugin.Kill(); throw 'the plugin keeps running after Stream Deck closed' }
           # No plugin any more, key held: the app lets go by itself.
           Remote 2 | Out-Null
+          Remote 9 | Out-Null
           Start-Sleep -Milliseconds 3500
+          if ((Remote 0) -band 64) { throw 'censor tone stays on without the plugin' }
           if ((Remote 0) -band 16) { throw 'push-to-talk stays held without the plugin' }
           $listener.Stop()
           Stop-Process -Id $app.Id -Force

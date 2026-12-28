@@ -157,6 +157,10 @@ enum {
 };
 
 enum { REMOTE_QUERY, REMOTE_TOGGLE_MUTE, REMOTE_PTT_DOWN, REMOTE_PTT_UP, REMOTE_TOGGLE_FILTER, REMOTE_NEXT_PRESET, REMOTE_TOGGLE_VOICEFX };
+/* Censor tone while its key is held. */
+#define REMOTE_BLEEP_DOWN 9
+#define REMOTE_BLEEP_UP 10
+#define STATE_BLEEP 64
 #define STATE_ALIVE 1
 #define STATE_MUTED 2 /* nothing goes out right now */
 #define STATE_FILTER 4
@@ -672,6 +676,7 @@ static struct app {
 	BOOL muted;           /* switched off by the user (button, hotkey, Stream Deck) */
 	BOOL ptt_key;         /* push-to-talk hotkey held */
 	BOOL ptt_remote;      /* push-to-talk key on the Stream Deck held */
+	BOOL bleep;           /* censor key on the Stream Deck held */
 	BOOL ptt_restore_mute;
 	ULONGLONG remote_seen_at; /* last sign of life of the Stream Deck plugin */
 	BOOL hotkey_failed;
@@ -2551,6 +2556,13 @@ static LRESULT on_remote(WPARAM command)
 		A.ptt_restore_mute = FALSE;
 		update_mute();
 		break;
+	case REMOTE_BLEEP_DOWN:
+	case REMOTE_BLEEP_UP:
+		if (A.bleep != (command == REMOTE_BLEEP_DOWN)) {
+			A.bleep = command == REMOTE_BLEEP_DOWN;
+			push_params();
+		}
+		break;
 	case REMOTE_TOGGLE_FILTER:
 		on_command(MAKEWPARAM(ID_TRAY_TOGGLE, 0), 0);
 		break;
@@ -2580,6 +2592,8 @@ static LRESULT on_remote(WPARAM command)
 		state |= STATE_TALKING;
 	if (A.cfg.vfx_enabled)
 		state |= STATE_VOICEFX;
+	if (A.bleep)
+		state |= STATE_BLEEP;
 	state |= (LRESULT)(active_voice() + 1) << STATE_VOICE_SHIFT;
 	state |= (LRESULT)(A.cfg.vfx_pitch + 64) << STATE_PITCH_SHIFT;
 	return state;
@@ -2904,6 +2918,11 @@ static void on_tick(void)
 	if (A.ptt_remote && GetTickCount64() - A.remote_seen_at >= PTT_REMOTE_TIMEOUT_MS) {
 		en_log(L"Stream Deck plugin silent, push-to-talk released");
 		on_remote(REMOTE_PTT_UP);
+	}
+
+	if (A.bleep && GetTickCount64() - A.remote_seen_at >= PTT_REMOTE_TIMEOUT_MS) {
+		en_log(L"Stream Deck plugin silent, censor tone off");
+		on_remote(REMOTE_BLEEP_UP);
 	}
 
 	/* Engine state */

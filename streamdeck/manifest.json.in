@@ -4,7 +4,7 @@
   "Name": "EasyNoise",
   "Version": "@PROJECT_VERSION@.0",
   "Author": "Easywipe91",
-  "Description": "Mute, push-to-talk, noise filter and presets for EasyNoise (AI noise suppression). Stummschalten, Push-to-Talk, Rauschfilter und Presets für EasyNoise.",
+  "Description": "Mute, push-to-talk, censor beep, noise filter and presets for EasyNoise (AI noise suppression). Stummschalten, Push-to-Talk, Zensur-Piep, Rauschfilter und Presets für EasyNoise.",
   "URL": "https://github.com/Easywipe91/EasyNoise",
   "Icon": "images/plugin",
   "Category": "EasyNoise",
@@ -38,6 +38,18 @@
       "States": [
         { "Image": "images/ptt_idle", "Name": "Stumm / muted" },
         { "Image": "images/ptt_talk", "Name": "Spricht / talking" }
+      ]
+    },
+    {
+      "UUID": "com.easywipe91.easynoise.bleep",
+      "Name": "Zensur-Piep / Censor beep",
+      "Tooltip": "Gedrückt halten: Piepton statt deiner Stimme - hold: a beep instead of your voice",
+      "Icon": "images/action_bleep",
+      "DisableAutomaticStates": true,
+      "SupportedInMultiActions": false,
+      "States": [
+        { "Image": "images/bleep_off", "Name": "Bereit / ready" },
+        { "Image": "images/bleep_on", "Name": "Piept / beeping" }
       ]
     },
     {

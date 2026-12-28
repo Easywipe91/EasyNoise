@@ -14,6 +14,7 @@ BLUE = ((40, 120, 230), (30, 70, 170))
 RED = ((230, 60, 60), (160, 25, 25))
 GREEN = ((60, 190, 90), (25, 120, 50))
 GREY = ((90, 94, 104), (55, 58, 66))
+ORANGE = ((245, 150, 40), (200, 95, 10))
 PURPLE = ((150, 80, 230), (90, 40, 160))
 WHITE = (255, 255, 255, 255)
 
@@ -236,6 +237,17 @@ def label_small(d, w, text):
     d.text((w * 0.52, w * 0.28), text, font=font, fill=WHITE)
 
 
+def bubble(d, w, c, bg, cx=0.5, cy=0.38, size=0.64):
+    """Speech bubble with a censored word."""
+    u = w * size
+    x0, x1 = cx * w - u / 2, cx * w + u / 2
+    y0, y1 = cy * w - u * 0.31, cy * w + u * 0.27
+    d.rounded_rectangle([x0, y0, x1, y1], radius=int(u * 0.13), fill=c)
+    d.polygon([(cx * w - u * 0.26, y1 - 2), (cx * w - u * 0.02, y1 - 2), (cx * w - u * 0.27, y1 + u * 0.19)], fill=c)
+    font = ImageFont.truetype(FONT, int(u * 0.31))
+    d.text((cx * w, (y0 + y1) / 2), "#@!", font=font, fill=bg, anchor="mm")
+
+
 def key(name, colors, draw):
     for size, suffix in ((72, ""), (144, "@2x")):
         img = canvas(size)
@@ -261,6 +273,8 @@ def main():
     key("mute_off", RED, lambda d, w: (mic(d, w, 0.5, 0.47, 0.62), slash(d, w, WHITE, (160, 25, 25, 255))))
     key("ptt_idle", GREY, lambda d, w: (mic(d, w, 0.5, 0.36, 0.45), label(d, w, "PTT")))
     key("ptt_talk", GREEN, lambda d, w: (mic(d, w, 0.5, 0.36, 0.45), label(d, w, "PTT")))
+    key("bleep_off", GREY, lambda d, w: (bubble(d, w, WHITE, GREY[1] + (255,)), label_fit(d, w, "Piep")))
+    key("bleep_on", ORANGE, lambda d, w: (bubble(d, w, WHITE, ORANGE[1] + (255,)), label_fit(d, w, "Piep")))
     key("filter_on", BLUE, lambda d, w: waves(d, w, 0.5, 0.5, 0.7))
     key("filter_off", GREY, lambda d, w: (waves(d, w, 0.5, 0.5, 0.7, (190, 190, 195, 255)), slash(d, w, WHITE, (55, 58, 66, 255))))
     key("preset", BLUE, lambda d, w: sliders(d, w, 0.5, 0.5, 0.62))
@@ -301,6 +315,7 @@ def main():
     # Action list icons (white on transparent) and category icon
     glyph("action_mute", (20, 40), lambda d, w: mic(d, w, 0.5, 0.47, 0.95))
     glyph("action_ptt", (20, 40), lambda d, w: mic(d, w, 0.5, 0.47, 0.95))
+    glyph("action_bleep", (20, 40), lambda d, w: bubble(d, w, WHITE, (0, 0, 0, 0), 0.5, 0.47, 0.98))
     glyph("action_filter", (20, 40), lambda d, w: waves(d, w, 0.5, 0.5, 1.0))
     glyph("action_preset", (20, 40), lambda d, w: sliders(d, w, 0.5, 0.5, 0.95))
     glyph("action_voicefx", (20, 40), lambda d, w: (mic(d, w, 0.3, 0.47, 0.8), label_small(d, w, "FX")))

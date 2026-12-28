@@ -20,7 +20,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
  * be tested anywhere:
  *
  *   microphone samples --push--> DeepFilterNet --> voice EQ --> voice changer --> gate/compressor/limiter
- *                                --> mute --> buffer --pull--> output device
+ *                                --> censor tone --> mute --> buffer --pull--> output device
  *
  * The microphone and the output device run on different clocks, so the buffer
  * in the middle steers its read speed by a tiny amount (well below what can
@@ -53,6 +53,7 @@ struct en_core_params {
 	struct en_vfx_settings vfx;
 	struct en_dyn_settings dyn;
 	bool muted; /* output fades to silence (the stream keeps running) */
+	bool bleep; /* a censor tone instead of the voice; silent while muted */
 };
 
 struct en_core_stats {

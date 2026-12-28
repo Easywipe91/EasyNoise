@@ -106,6 +106,10 @@ struct en_core {
 	struct en_vfx vfx;
 	struct en_dyn dyn;
 	float mute_gain;  /* 1 = audible, 0 = muted; ramps per sample */
+	float *bleep_env; /* hop samples: 0 = voice, 1 = censor tone */
+	float bleep_gain;
+	size_t bleep_tail; /* samples the tone goes on after its release */
+	double bleep_phase;
 	struct en_core_params applied;
 	bool applied_valid;
 	float in_peak_local;
@@ -172,6 +176,7 @@ void en_core_default_params(struct en_core_params *params)
 	en_dyn_default_settings(&params->dyn);
 	en_vfx_default_settings(&params->vfx);
 	params->muted = false;
+	params->bleep = false;
 }
 
 static void en_core_reset_locked(en_core_t *core)
@@ -185,6 +190,9 @@ static void en_core_reset_locked(en_core_t *core)
 	en_dyn_reset(&core->dyn);
 	en_vfx_reset(&core->vfx);
 	core->mute_gain = core->params.muted ? 0.0f : 1.0f;
+	core->bleep_gain = 0.0f;
+	core->bleep_tail = 0;
+	core->bleep_phase = 0.0;
 	core->ring_wr = 0;
 	core->readers[0].active = true;
 	for (int i = 0; i < EN_READERS; i++)
@@ -210,6 +218,7 @@ en_core_t *en_core_create(void)
 	core->in_frame = calloc(core->hop, sizeof(float));
 	core->out_frame = calloc(core->hop, sizeof(float));
 	core->dry_frame = calloc(core->hop, sizeof(float));
+	core->bleep_env = calloc(core->hop, sizeof(float));
 	core->dry_delay = core->delay ? calloc(core->delay, sizeof(float)) : NULL;
 	core->ring_cap = core->rate * EN_RING_SECONDS;
 	if (core->ring_cap < core->hop * 16)
@@ -217,7 +226,7 @@ en_core_t *en_core_create(void)
 	core->ring = calloc(core->ring_cap, sizeof(float));
 	en_dyn_init(&core->dyn, (double)core->rate);
 	en_vfx_init(&core->vfx, (double)core->rate); /* without it the voice stays as it is */
-	if (!core->in_frame || !core->out_frame || !core->dry_frame || !core->ring || (core->delay && !core->dry_delay))
+	if (!core->in_frame || !core->out_frame || !core->dry_frame || !core->bleep_env || !core->ring || (core->delay && !core->dry_delay))
 		goto fail;
 
 	en_lock_init(&core->params_lock);
@@ -234,6 +243,7 @@ fail:
 	free(core->in_frame);
 	free(core->out_frame);
 	free(core->dry_frame);
+	free(core->bleep_env);
 	free(core->dry_delay);
 	free(core->ring);
 	free(core);
@@ -250,6 +260,7 @@ void en_core_free(en_core_t *core)
 	free(core->in_frame);
 	free(core->out_frame);
 	free(core->dry_frame);
+	free(core->bleep_env);
 	free(core->dry_delay);
 	free(core->ring);
 	free(core->rec_buf);
@@ -386,6 +397,31 @@ static void en_core_ring_write(en_core_t *core, const float *samples, size_t cou
 	en_lock_release(&core->ring_lock);
 }
 
+#define EN_BLEEP_HZ 1000.0
+#define EN_BLEEP_LEVEL 0.2f /* about as loud as normal speech */
+
+/* Fills bleep_env for this frame. What was said just before the key was let
+ * go is still on its way through the filter: the tone goes on until that is
+ * through (plus a little for the microphone's own buffer). false = no tone. */
+static bool en_core_bleep_envelope(en_core_t *core, bool on)
+{
+	if (on)
+		core->bleep_tail = core->delay + en_dyn_latency(&core->dyn) + core->rate * 30 / 1000;
+	if (!on && core->bleep_tail == 0 && core->bleep_gain == 0.0f)
+		return false;
+	if (core->bleep_gain == 0.0f)
+		core->bleep_phase = 0.0;
+	const float step = 1.0f / (0.005f * (float)core->rate);
+	for (size_t i = 0; i < core->hop; i++) {
+		const bool sound = on || core->bleep_tail > 0;
+		if (!on && core->bleep_tail > 0)
+			core->bleep_tail--;
+		core->bleep_gain = en_clampf(core->bleep_gain + (sound ? step : -step), 0.0f, 1.0f);
+		core->bleep_env[i] = core->bleep_gain;
+	}
+	return true;
+}
+
 /* Processes one full frame sitting in in_frame; the result is in out_frame. */
 static void en_core_process_hop(en_core_t *core)
 {
@@ -424,8 +460,26 @@ static void en_core_process_hop(en_core_t *core)
 	if (core->eq.active)
 		en_eq_process(&core->eq, 0, core->out_frame, hop);
 
+	/* Censor tone: the voice is taken out before the effects, so that no
+	 * echo or hall repeats the word later. */
+	const bool bleep = en_core_bleep_envelope(core, p->bleep);
+	if (bleep)
+		for (size_t i = 0; i < hop; i++)
+			core->out_frame[i] *= 1.0f - core->bleep_env[i];
+
 	en_vfx_process(&core->vfx, core->out_frame, hop);
 	en_dyn_process(&core->dyn, core->out_frame, hop);
+
+	if (bleep) {
+		const double step = 2.0 * 3.14159265358979 * EN_BLEEP_HZ / (double)core->rate;
+		for (size_t i = 0; i < hop; i++) {
+			const float w = core->bleep_env[i];
+			core->out_frame[i] = core->out_frame[i] * (1.0f - w) + EN_BLEEP_LEVEL * w * (float)sin(core->bleep_phase);
+			core->bleep_phase += step;
+			if (core->bleep_phase > 2.0 * 3.14159265358979)
+				core->bleep_phase -= 2.0 * 3.14159265358979;
+		}
+	}
 
 	/* Mute: a short fade (10 ms) instead of a click. */
 	{
@@ -763,6 +817,7 @@ bool en_core_render(const struct en_core_params *params, const float *in, float 
 
 	struct en_core_params p = *params;
 	p.muted = false;
+	p.bleep = false;
 	en_core_set_params(core, &p);
 	en_core_apply_params(core);
 	en_core_reset(core);
