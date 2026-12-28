@@ -2914,15 +2914,14 @@ static void on_tick(void)
 		monitor_apply();
 
 	/* The Stream Deck (plugin) vanished while its push-to-talk key was
-	 * held: its release never arrives, so do not leave the mic open. */
-	if (A.ptt_remote && GetTickCount64() - A.remote_seen_at >= PTT_REMOTE_TIMEOUT_MS) {
-		en_log(L"Stream Deck plugin silent, push-to-talk released");
-		on_remote(REMOTE_PTT_UP);
-	}
-
-	if (A.bleep && GetTickCount64() - A.remote_seen_at >= PTT_REMOTE_TIMEOUT_MS) {
-		en_log(L"Stream Deck plugin silent, censor tone off");
-		on_remote(REMOTE_BLEEP_UP);
+	 * held: its release never arrives, so do not leave the mic open.
+	 * The same goes for the censor tone. */
+	if ((A.ptt_remote || A.bleep) && GetTickCount64() - A.remote_seen_at >= PTT_REMOTE_TIMEOUT_MS) {
+		en_log(L"Stream Deck plugin silent, held keys released");
+		if (A.ptt_remote)
+			on_remote(REMOTE_PTT_UP);
+		if (A.bleep)
+			on_remote(REMOTE_BLEEP_UP);
 	}
 
 	/* Engine state */
